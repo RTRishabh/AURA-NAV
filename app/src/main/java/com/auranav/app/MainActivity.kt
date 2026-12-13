@@ -68,7 +68,7 @@ open class MainActivity : ComponentActivity() {
   tts=TextToSpeech(this){ready=it==TextToSpeech.SUCCESS;if(ready)tts?.language=Locale.getDefault()}
   ContextCompat.registerReceiver(this,receiver,IntentFilter(usbAction).apply{addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)},ContextCompat.RECEIVER_NOT_EXPORTED)
   val outer=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(ink)}
-  val scroll=ScrollView(this).apply{fillViewport=true;isVerticalScrollBarEnabled=false}
+  val scroll=ScrollView(this).apply{isFillViewport=true;isVerticalScrollBarEnabled=false}
   root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(18.dp(),12.dp(),18.dp(),18.dp());setBackgroundColor(ink)}
   scroll.addView(root);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
   nav=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setBackgroundColor(panel);setPadding(7.dp(),7.dp(),7.dp(),7.dp())}
