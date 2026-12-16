@@ -56,135 +56,210 @@ open class MainActivity : ComponentActivity() {
  private val receiver=object:BroadcastReceiver(){ override fun onReceive(c:Context,i:Intent){ if(i.action==usbAction && i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED,false) && foreground && mode=="USB") connectUsb() else if(i.action==UsbManager.ACTION_USB_DEVICE_DETACHED && mode=="USB"){ closeUsb(); report("USB disconnected. Detection unavailable.") } } }
  private val watchdog=object:Runnable{override fun run(){if(foreground && mode=="USB" && port!=null && SystemClock.elapsedRealtime()-lastPacket>2500) report("Sensor data unavailable. Stop and check connection.");handler.postDelayed(this,1000)}}
 
- private var tab="Explore"
- private var lastStatus="Ready to assist."
- private val ink=Color.rgb(16,18,17)
- private val panel=Color.rgb(35,40,37)
- private val lime=Color.rgb(228,245,107)
- private val muted=Color.rgb(178,188,180)
+
+ private var tab="Welcome"
+ private var lastStatus="AURA is ready."
+ private val white=Color.rgb(248,248,248)
+ private val panel=Color.rgb(235,235,235)
+ private val black=Color.rgb(34,34,34)
+ private val mid=Color.rgb(105,105,105)
  private lateinit var nav:LinearLayout
+ private lateinit var scroller:ScrollView
+ private var gestureX=0f
+ private var gestureY=0f
+ private val pages=listOf("Home","Explore","Navigate","Transport","Emergency")
+ private fun gradient(c:Int,r:Int=18):android.graphics.drawable.GradientDrawable=android.graphics.drawable.GradientDrawable().apply{setColor(c);cornerRadius=r.dp().toFloat()}
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState)
-  window.statusBarColor=ink;window.navigationBarColor=ink
+  window.statusBarColor=white;window.navigationBarColor=black
+  window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
   tts=TextToSpeech(this){ready=it==TextToSpeech.SUCCESS;if(ready)tts?.language=Locale.getDefault()}
   ContextCompat.registerReceiver(this,receiver,IntentFilter(usbAction).apply{addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)},ContextCompat.RECEIVER_NOT_EXPORTED)
-  val outer=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(ink)}
-  val scroll=ScrollView(this).apply{isFillViewport=true;isVerticalScrollBarEnabled=false}
-  root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(18.dp(),12.dp(),18.dp(),18.dp());setBackgroundColor(ink)}
-  scroll.addView(root);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-  nav=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setBackgroundColor(panel);setPadding(7.dp(),7.dp(),7.dp(),7.dp())}
-  outer.addView(nav);setContentView(outer)
-  ViewCompat.setOnApplyWindowInsetsListener(outer){v,insets->val i=insets.getInsets(WindowInsetsCompat.Type.systemBars());v.setPadding(i.left,i.top,i.right,i.bottom);insets}
+  val outer=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(white)}
+  scroller=ScrollView(this).apply{isFillViewport=true;isVerticalScrollBarEnabled=false}
+  root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(18.dp(),14.dp(),18.dp(),18.dp());setBackgroundColor(white)}
+  scroller.addView(root)
+  outer.addView(scroller,LinearLayout.LayoutParams(-1,0,1f))
+  nav=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setBackgroundColor(black);setPadding(6.dp(),8.dp(),6.dp(),8.dp())}
+  outer.addView(nav,LinearLayout.LayoutParams(-1,-2))
+  setContentView(outer)
+  ViewCompat.setOnApplyWindowInsetsListener(outer){v,i->val b=i.getInsets(WindowInsetsCompat.Type.systemBars());v.setPadding(b.left,b.top,b.right,b.bottom);i}
   preview=PreviewView(this).apply{visibility=View.GONE}
+  tab=if(getPreferences(MODE_PRIVATE).getBoolean("onboarded",false))"Home" else "Welcome"
   render();handler.post(watchdog)
  }
- private fun shape(color:Int):android.graphics.drawable.GradientDrawable=android.graphics.drawable.GradientDrawable().apply{setColor(color);cornerRadius=20.dp().toFloat()}
- private fun title(s:String,big:Boolean=false){TextView(this).apply{text=s;textSize=if(big)29f else 21f;typeface=android.graphics.Typeface.DEFAULT_BOLD;setTextColor(Color.WHITE);setPadding(7.dp(),6.dp(),7.dp(),10.dp());root.addView(this)}}
- private fun hint(s:String){label(s,15).setTextColor(muted)}
- private fun card(name:String,desc:String="",body:()->Unit){
-  val old=root;val holder=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(13.dp(),12.dp(),13.dp(),13.dp());background=shape(panel)}
-  old.addView(holder,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=12.dp()})
-  root=holder;title(name);if(desc.isNotBlank())hint(desc);body();root=old
+ override fun dispatchTouchEvent(ev:android.view.MotionEvent):Boolean{
+  when(ev.actionMasked){
+   android.view.MotionEvent.ACTION_DOWN->{gestureX=ev.x;gestureY=ev.y}
+   android.view.MotionEvent.ACTION_UP->{
+    val dx=ev.x-gestureX;val dy=ev.y-gestureY
+    if(kotlin.math.abs(dx)>85.dp() && kotlin.math.abs(dx)>kotlin.math.abs(dy)*1.6f){
+     val i=pages.indexOf(tab)
+     if(i>=0){val next=(i+if(dx<0)1 else -1).coerceIn(0,pages.lastIndex);if(next!=i){go(pages[next]);return true}}
+    }
+   }
+  }
+  return super.dispatchTouchEvent(ev)
  }
- private fun go(t:String){tab=t;render()}
+ private fun heading(s:String,large:Boolean=false){
+  TextView(this).apply{text=s;textSize=if(large)31f else 22f;typeface=android.graphics.Typeface.DEFAULT_BOLD;setTextColor(black);setPadding(8.dp(),10.dp(),8.dp(),12.dp());root.addView(this)}
+ }
+ private fun note(s:String){
+  TextView(this).apply{text=s;textSize=15f;setTextColor(mid);setPadding(8.dp(),6.dp(),8.dp(),11.dp());root.addView(this)}
+ }
+ private fun card(name:String="",detail:String="",inside:()->Unit){
+  val old=root
+  val c=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(12.dp(),12.dp(),12.dp(),12.dp());background=gradient(panel)}
+  old.addView(c,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=12.dp()})
+  root=c
+  if(name.isNotEmpty())heading(name)
+  if(detail.isNotEmpty())note(detail)
+  inside();root=old
+ }
+ private fun tile(name:String, symbol:String,action:()->Unit):LinearLayout{
+  val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(8.dp(),16.dp(),8.dp(),16.dp());background=gradient(Color.WHITE,15);elevation=2.dp().toFloat();isFocusable=true;contentDescription=name;setOnClickListener{action()}}
+  box.addView(TextView(this).apply{text=symbol;textSize=33f;gravity=Gravity.CENTER;setTextColor(black)})
+  box.addView(TextView(this).apply{text=name;textSize=17f;typeface=android.graphics.Typeface.DEFAULT_BOLD;gravity=Gravity.CENTER;setTextColor(black);setPadding(0,10.dp(),0,0)})
+  return box
+ }
+ private fun go(t:String){tab=t;render();scroller.scrollTo(0,0)}
+ private fun toolbar(section:String){
+  val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
+  root.addView(row)
+  val back=TextView(this).apply{text="‹";textSize=36f;setTextColor(black);gravity=Gravity.CENTER;contentDescription="Back to home";setPadding(8.dp(),0,18.dp(),0);setOnClickListener{go("Home")}}
+  row.addView(back)
+  row.addView(TextView(this).apply{text=section;textSize=22f;typeface=android.graphics.Typeface.DEFAULT_BOLD;setTextColor(black)},LinearLayout.LayoutParams(0,-2,1f))
+  if(section=="Home"){row.addView(TextView(this).apply{text="⚙";textSize=26f;setTextColor(black);contentDescription="Settings";setPadding(14.dp(),4.dp(),8.dp(),4.dp());setOnClickListener{go("Settings")}})}
+ }
+ private fun showAlert(){status=label(lastStatus,18).apply{setTextColor(black);accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE}}
  private fun render(){
   root.removeAllViews();nav.removeAllViews()
-  val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
-  root.addView(header)
-  header.addView(TextView(this).apply{text="AURA / NAV";textSize=16f;letterSpacing=.16f;typeface=android.graphics.Typeface.DEFAULT_BOLD;setTextColor(lime)},LinearLayout.LayoutParams(0,-2,1f))
-  header.addView(TextView(this).apply{text="⚙  Settings";textSize=15f;setTextColor(Color.WHITE);setPadding(12.dp(),14.dp(),8.dp(),14.dp());setOnClickListener{go("Settings")}})
   when(tab){
+   "Welcome"->{
+    root.addView(android.view.View(this),LinearLayout.LayoutParams(1,80.dp()))
+    val logo=TextView(this).apply{text="AN";textSize=42f;gravity=Gravity.CENTER;typeface=android.graphics.Typeface.DEFAULT_BOLD;setTextColor(Color.WHITE);background=gradient(black,16)}
+    val l=LinearLayout.LayoutParams(100.dp(),100.dp()).apply{gravity=Gravity.CENTER_HORIZONTAL;bottomMargin=25.dp()}
+    root.addView(logo,l)
+    val name=TextView(this).apply{text="AURA NAV";textSize=34f;gravity=Gravity.CENTER;typeface=android.graphics.Typeface.DEFAULT_BOLD;setTextColor(black)}
+    root.addView(name)
+    val desc=TextView(this).apply{text="Assistive Navigation\nfor Everyday Mobility";textSize=18f;gravity=Gravity.CENTER;setTextColor(mid);setPadding(20.dp(),16.dp(),20.dp(),48.dp())}
+    root.addView(desc)
+    button("Get Started  →"){getPreferences(MODE_PRIVATE).edit().putBoolean("onboarded",true).apply();go("Home")}
+    note("◖))  Voice guided  •  Swipe to move between sections")
+   }
+   "Home"->{
+    toolbar("Home")
+    heading("AURA NAV",true)
+    note("Choose where you want to go.")
+    val grid=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+    root.addView(grid)
+    val data=listOf(Triple("Explore","▣","Explore"),Triple("Navigate","⌖","Navigate"),Triple("Transport","▤","Transport"),Triple("Emergency","⚠","Emergency"))
+    for(i in 0..1){
+     val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+     grid.addView(row,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=12.dp()})
+     for(j in 0..1){
+      val d=data[i*2+j]
+      row.addView(tile(d.first,d.second){go(d.third)},LinearLayout.LayoutParams(0,154.dp(),1f).apply{marginStart=5.dp();marginEnd=5.dp()})
+     }
+    }
+    root.addView(android.view.View(this),LinearLayout.LayoutParams(1,16.dp()))
+    button("🎙  Ask AURA"){listen()}
+    note("Swipe left to Explore  →")
+   }
    "Explore"->{
-    hint("EXPLORE  /  SPATIAL AWARENESS");title("Understand your surroundings.",true)
-    hint("Voice-first object cues, haptics and external sensor awareness.")
-    card("Detection status","Live feedback appears here"){
-     status=label(lastStatus,20).apply{setTextColor(lime);accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE}
-     if(mode!="Idle")button("■  Stop detection"){select("Idle")}
+    toolbar("Explore")
+    val frame=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(8.dp(),8.dp(),8.dp(),8.dp());background=gradient(Color.rgb(152,152,152),18)}
+    root.addView(frame,LinearLayout.LayoutParams(-1,285.dp()).apply{bottomMargin=12.dp()})
+    val corners=TextView(this).apply{text="⌜                                 ⌝";textSize=25f;setTextColor(Color.WHITE);gravity=Gravity.CENTER}
+    frame.addView(corners)
+    (preview.parent as? android.view.ViewGroup)?.removeView(preview)
+    frame.addView(preview,LinearLayout.LayoutParams(-1,0,1f))
+    val bottom=TextView(this).apply{text="⌞                                 ⌟";textSize=25f;setTextColor(Color.WHITE);gravity=Gravity.CENTER}
+    frame.addView(bottom)
+    card("Object awareness","Camera cues do not measure distance."){showAlert()}
+    val actions=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER}
+    root.addView(actions)
+    val options=listOf("▣ Camera","Ⅱ Pause","⌁ Sensor")
+    options.forEachIndexed{idx,s->
+     val b=Button(this).apply{text=s;textSize=14f;isAllCaps=false;setTextColor(Color.WHITE);backgroundTintList=android.content.res.ColorStateList.valueOf(black);setOnClickListener{when(idx){0->select("Camera");1->select("Idle");else->select("USB")}}}
+     actions.addView(b,LinearLayout.LayoutParams(0,58.dp(),1f).apply{marginStart=3.dp();marginEnd=3.dp()})
     }
-    card("Start exploring","Choose how AURA detects surrounding objects."){
-     button("✦  Automatic hybrid detection"){select("Hybrid")}
-     button("◎  Phone camera object cues"){select("Camera")}
-     button("⌁  USB-C external sensor"){select("USB")}
-     button("▷  Practice simulation"){select("Simulation")}
-     (preview.parent as? android.view.ViewGroup)?.removeView(preview)
-     root.addView(preview,LinearLayout.LayoutParams(-1,230.dp()))
-    }
-    card("Quick actions"){
-     button("➤  Start navigation"){go("Navigate")}
-     button("▤  Public transport help"){go("Transport")}
+    card("Additional modes"){
+     button("Automatic hybrid detection"){select("Hybrid")}
+     button("Simulation · fictional obstacle cues"){select("Simulation")}
     }
    }
    "Navigate"->{
-    hint("NAVIGATE  /  WAYFINDING");title("Where would you like to go?",true)
-    card("Plan a journey","Open walking directions in Maps."){
-     button("➤  Enter destination"){destination()}
-     button("↗  Share last known location"){shareLocation()}
+    toolbar("Navigate")
+    card {
+     button("⌖  Your location"){currentLocation()}
+     button("⚑  Enter destination"){destination()}
     }
-    card("Spatial assistance","Use detection while planning a trip."){
-     status=label(lastStatus,19).apply{setTextColor(lime)}
-     button("✦  Hybrid awareness"){select("Hybrid")}
-     button("▷  Practise obstacle cues"){select("Simulation")}
-     if(mode!="Idle")button("■  Stop detection"){select("Idle")}
+    button("Start Navigation  ▶"){destination()}
+    card("Spoken direction · map app"){
+     showAlert()
+     note("Walking directions open in your installed mapping application.")
     }
    }
    "Transport"->{
-    hint("TRANSPORT  /  INDEPENDENT TRAVEL");title("Find your connection.",true)
-    card("Journey planning","Use public transport directions."){
-     button("▤  Plan bus or train journey"){destination(true)}
-     button("🎙  Ask AURA"){listen()}
-    }
-    card("Station practice","Fictional readings for jury demonstration."){
-     button("▷  Run simulation"){select("Simulation")}
-     status=label(lastStatus,19).apply{setTextColor(lime)}
-     if(mode!="Idle")button("■  Stop simulation"){select("Idle")}
-    }
-    card("Explore your surroundings","Camera provides object cues, not verified bus-number recognition."){
-     button("◎  Open camera mode"){go("Explore");select("Camera")}
+    toolbar("Transport")
+    root.addView(android.view.View(this),LinearLayout.LayoutParams(1,12.dp()))
+    button("▤  Find a Bus"){destination(true)}
+    button("▣  Read Signage"){go("Explore");select("Camera");report("Camera object mode is not a validated text or bus-number reader.")}
+    button("⌁  Plan Route"){destination(true)}
+    card("Spoken transit support"){
+     showAlert()
+     note("Transit lookup opens Maps. Live bus arrivals and sign reading are not yet implemented.")
     }
    }
    "Emergency"->{
-    hint("EMERGENCY  /  GET HELP");title("Help is within reach.",true)
-    card("Emergency assistance","Opens your dialler without placing a call automatically."){
-     button("✚  Emergency services · 112"){launch(Intent(Intent.ACTION_DIAL,Uri.parse("tel:112")))}
-     button("↗  Share recent location"){shareLocation()}
-    }
-    card("Contact someone"){
-     button("▤  Write a message"){launch(Intent(Intent.ACTION_SENDTO,Uri.parse("smsto:")))}
-     button("◉  Open dialler"){launch(Intent(Intent.ACTION_DIAL))}
-    }
-    status=label(lastStatus,17).apply{setTextColor(lime)}
+    toolbar("Emergency")
+    val siren=TextView(this).apply{text="♟";textSize=82f;gravity=Gravity.CENTER;setTextColor(black);setPadding(0,24.dp(),0,24.dp());background=gradient(panel)}
+    root.addView(siren,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=16.dp()})
+    button("☎  Call for Help · 112"){launch(Intent(Intent.ACTION_DIAL,Uri.parse("tel:112")))}
+    button("⌖  Share Live Location"){shareLocation()}
+    button("♧  Emergency Contacts"){launch(Intent(Intent.ACTION_DIAL))}
+    note("Location sharing uses the most recent available position; it is not continuous live tracking.")
+    showAlert()
    }
    else->{
-    hint("SETTINGS  /  ACCESSIBILITY");title("Personalise your experience.",true)
-    card("Audio and haptics"){
-     button("◉  Test spoken guidance"){say("AURA NAV voice assistance ready.",true)}
-     button("⌁  Test vibration"){buzz()}
-     button("🎙  Voice command"){listen()}
+    toolbar("Settings")
+    heading("Accessibility settings")
+    card("Voice and vibration"){
+     button("Test spoken guidance"){say("AURA NAV voice assistance is ready.",true)}
+     button("Test vibration"){buzz()}
+     button("Voice command"){listen()}
     }
-    card("Physical controls","While AURA is on screen, volume up repeats and volume down opens voice commands."){
-     button("⚙  Android settings"){launch(Intent(Settings.ACTION_SETTINGS))}
-     button("⌂  Set home launcher"){homeRole()}
+    card("Physical controls","Volume up repeats your last alert. Volume down starts speech recognition."){
+     button("Android settings"){launch(Intent(Settings.ACTION_SETTINGS))}
+     button("Configure home launcher"){homeRole()}
     }
-    status=label(lastStatus,16).apply{setTextColor(lime)}
+    showAlert()
    }
   }
-  card("Speak to AURA","Voice assistance from anywhere in the app."){
-   button("🎙  Speak a command"){listen()}
-   button("↻  Repeat guidance"){say(lastStatus,true)}
-   hint("Volume up: repeat  •  Volume down: voice")
+  if(tab!="Welcome" && tab!="Home" && tab!="Settings"){
+   root.addView(android.view.View(this),LinearLayout.LayoutParams(1,10.dp()))
+   button("🎙  Ask AURA"){listen()}
+   button("◖))  Repeat guidance"){say(lastStatus,true)}
   }
-  hint("EXPERIMENTAL ASSISTIVE PROTOTYPE. Not a substitute for a cane, guide dog or mobility training.")
-  val tabs=listOf("Explore","Navigate","Transport","Emergency")
-  val icons=listOf("◉","➤","▤","✚")
-  for(i in tabs.indices){
-   val t=tabs[i]
-   val item=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(1.dp(),9.dp(),1.dp(),9.dp());background=shape(if(tab==t)Color.rgb(56,65,44)else panel);isFocusable=true;contentDescription=t+" tab";setOnClickListener{go(t)}}
-   item.addView(TextView(this).apply{text=icons[i];textSize=23f;gravity=Gravity.CENTER;setTextColor(if(tab==t)lime else muted)})
-   item.addView(TextView(this).apply{text=t;textSize=12f;gravity=Gravity.CENTER;setTextColor(if(tab==t)lime else Color.WHITE)})
-   nav.addView(item,LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=2.dp();marginEnd=2.dp()})
+  if(tab!="Welcome"){note("Prototype only. Not a substitute for a cane, guide dog or mobility training.")}
+  if(tab!="Welcome" && tab!="Settings"){
+   val labels=listOf("Home","Explore","Navigate","Transport","Emergency")
+   val marks=listOf("⌂","▣","⌖","▤","✚")
+   labels.forEachIndexed{i,page->
+    val selected=tab==page
+    val item=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;isFocusable=true;contentDescription=page;setPadding(0,6.dp(),0,6.dp());setOnClickListener{go(page)}}
+    item.addView(TextView(this).apply{text=marks[i];textSize=21f;gravity=Gravity.CENTER;setTextColor(if(selected)Color.WHITE else Color.LTGRAY)})
+    item.addView(TextView(this).apply{text=page;textSize=10f;gravity=Gravity.CENTER;setTextColor(if(selected)Color.WHITE else Color.LTGRAY)})
+    nav.addView(item,LinearLayout.LayoutParams(0,-2,1f))
+   }
   }
  }
- private fun label(s:String,size:Int):TextView=TextView(this).apply{text=s;textSize=size.toFloat();setTextColor(Color.WHITE);setPadding(8,12,8,12);root.addView(this)}
- private fun button(s:String,action:()->Unit){root.addView(Button(this).apply{text=s;textSize=18f;isAllCaps=false;minHeight=64.dp();setTextColor(Color.BLACK);backgroundTintList=android.content.res.ColorStateList.valueOf(Color.rgb(200,244,93));setOnClickListener{action()}},LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=8.dp()})}
+ private fun currentLocation(){
+  val i=Intent(Intent.ACTION_VIEW,Uri.parse("geo:0,0?q="))
+  launch(i)
+ }
+ private fun label(s:String,size:Int):TextView=TextView(this).apply{text=s;textSize=size.toFloat();setTextColor(black);setPadding(8,12,8,12);root.addView(this)}
+ private fun button(s:String,action:()->Unit){root.addView(Button(this).apply{text=s;textSize=18f;isAllCaps=false;minHeight=64.dp();setTextColor(Color.WHITE);backgroundTintList=android.content.res.ColorStateList.valueOf(black);setOnClickListener{action()}},LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=8.dp()})}
  private fun Int.dp()=(this*resources.displayMetrics.density).toInt()
  private fun say(s:String,force:Boolean=false){val now=SystemClock.elapsedRealtime();if(ready && (force || (s!=lastMessage && now-lastSpoken>2200))){tts?.speak(s,TextToSpeech.QUEUE_FLUSH,null,"aura");lastMessage=s;lastSpoken=now}}
  private fun report(s:String){lastStatus=s;if(::status.isInitialized)status.text=s;say(s)}
@@ -201,7 +276,7 @@ open class MainActivity : ComponentActivity() {
  private fun stopSources(){handler.removeCallbacks(simulation);cameraProvider?.unbindAll();if(::preview.isInitialized)preview.visibility=View.GONE;closeUsb()}
  private fun launch(i:Intent){try{startActivity(i)}catch(_:Exception){report("No compatible application installed")}}
  private fun listen(){try{speech.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_PROMPT,"Say camera, USB, simulation, stop, repeat, or navigate to a place"))}catch(_:Exception){report("Speech recognition unavailable")}}
- private fun command(s:String){val c=s.lowercase(Locale.ROOT);when{c.startsWith("navigate to ")->navigate(s.substring(12));c=="camera"->select("Camera");c=="usb"->select("USB");c=="simulation"->select("Simulation");c=="stop"->select("Idle");c=="repeat"->say(status.text.toString(),true);c=="hybrid"->select("Hybrid");else->report("Command not recognised")}}
+ private fun command(s:String){val c=s.lowercase(Locale.ROOT);when{c.startsWith("navigate to ")->navigate(s.substring(12));c=="camera"->select("Camera");c=="usb"->select("USB");c=="simulation"->select("Simulation");c=="stop"->select("Idle");c=="repeat"->say(lastStatus,true);c=="hybrid"->select("Hybrid");else->report("Command not recognised")}}
  private fun destination(transit:Boolean=false){val input=EditText(this).apply{hint="Destination";setSingleLine()};android.app.AlertDialog.Builder(this).setTitle("Destination").setView(input).setPositiveButton("Open maps"){_,_->navigate(input.text.toString(),transit)}.setNegativeButton("Cancel",null).show()}
  private fun navigate(s:String,transit:Boolean=false){if(s.isBlank())return;val url="https://www.google.com/maps/dir/?api=1&destination="+Uri.encode(s)+"&travelmode="+(if(transit)"transit" else "walking");launch(Intent(Intent.ACTION_VIEW,Uri.parse(url)))}
  private fun shareLocation(){if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION),5);report("Grant location permission, then try again");return};val lm=getSystemService(LOCATION_SERVICE) as android.location.LocationManager;val loc=try{lm.getProviders(true).mapNotNull{lm.getLastKnownLocation(it)}.maxByOrNull{it.elapsedRealtimeNanos}}catch(_:Exception){null};if(loc==null||SystemClock.elapsedRealtimeNanos()-loc.elapsedRealtimeNanos>120_000_000_000L){report("No recent location available. Open maps and try again.");return};launch(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,"My last known location: https://maps.google.com/?q=${loc.latitude},${loc.longitude}"),"Share location"))}
