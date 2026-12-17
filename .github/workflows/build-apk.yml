@@ -24,6 +24,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Download COCO object-recognition model
+        run: |
+          mkdir -p app/src/main/assets
+          curl --fail --location --retry 3 --silent --show-error \
+            'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/latest/efficientdet_lite0.tflite' \
+            --output app/src/main/assets/efficientdet_lite0.tflite
+          test "$(stat -c%s app/src/main/assets/efficientdet_lite0.tflite)" -gt 1000000
       - name: Compile debug APK
         run: gradle --no-daemon :app:assembleDebug --stacktrace
       - name: Prepare APK
