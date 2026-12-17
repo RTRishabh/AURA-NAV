@@ -13,4 +13,5 @@ dependencies {
  implementation 'androidx.activity:activity-ktx:1.10.0'
  implementation 'com.github.mik3y:usb-serial-for-android:3.8.1'
  implementation 'com.google.mediapipe:tasks-vision:0.10.29'
+ implementation 'com.google.mlkit:text-recognition:16.0.1'
 }
