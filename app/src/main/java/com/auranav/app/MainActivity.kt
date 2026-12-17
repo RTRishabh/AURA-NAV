@@ -88,10 +88,12 @@ open class MainActivity : ComponentActivity() {
 
  private var tab="Welcome"
  private var lastStatus="AURA is ready."
- private val white=Color.rgb(248,248,248)
- private val panel=Color.rgb(235,235,235)
- private val black=Color.rgb(34,34,34)
- private val mid=Color.rgb(78,78,78)
+ private val white=Color.rgb(25,28,25)
+ private val panel=Color.rgb(41,49,40)
+ private val black=Color.rgb(245,247,239)
+ private val accent=Color.rgb(230,245,108)
+ private val darkText=Color.rgb(23,29,21)
+ private val mid=Color.rgb(192,203,190)
  private lateinit var nav:LinearLayout
  private lateinit var scroller:ScrollView
  private var gestureX=0f
@@ -99,8 +101,8 @@ open class MainActivity : ComponentActivity() {
  private val pages=listOf("Home","Explore","Navigate","Transport","Emergency")
  private fun gradient(c:Int,r:Int=18):android.graphics.drawable.GradientDrawable=android.graphics.drawable.GradientDrawable().apply{setColor(c);cornerRadius=r.dp().toFloat()}
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState)
-  window.statusBarColor=white;window.navigationBarColor=black
-  window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+  window.statusBarColor=white;window.navigationBarColor=white
+  window.decorView.systemUiVisibility=0
   tts=TextToSpeech(this){ready=it==TextToSpeech.SUCCESS;if(ready)tts?.language=Locale.getDefault()}
   ContextCompat.registerReceiver(this,receiver,IntentFilter(usbAction).apply{addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)},ContextCompat.RECEIVER_NOT_EXPORTED)
   val outer=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(white)}
@@ -108,7 +110,7 @@ open class MainActivity : ComponentActivity() {
   root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(18.dp(),14.dp(),18.dp(),18.dp());setBackgroundColor(white)}
   scroller.addView(root)
   outer.addView(scroller,LinearLayout.LayoutParams(-1,0,1f))
-  nav=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setBackgroundColor(black);setPadding(6.dp(),8.dp(),6.dp(),8.dp())}
+  nav=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setBackgroundColor(white);setPadding(6.dp(),8.dp(),6.dp(),8.dp())}
   outer.addView(nav,LinearLayout.LayoutParams(-1,-2))
   setContentView(outer)
   ViewCompat.setOnApplyWindowInsetsListener(outer){v,i->val b=i.getInsets(WindowInsetsCompat.Type.systemBars());v.setPadding(b.left,b.top,b.right,b.bottom);i}
@@ -145,9 +147,9 @@ open class MainActivity : ComponentActivity() {
   inside();root=old
  }
  private fun tile(name:String, symbol:String,action:()->Unit):LinearLayout{
-  val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(8.dp(),16.dp(),8.dp(),16.dp());background=gradient(Color.WHITE,15);elevation=2.dp().toFloat();isFocusable=true;contentDescription=name;setOnClickListener{action()}}
+  val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(8.dp(),16.dp(),8.dp(),16.dp());background=gradient(panel,15);elevation=0f;isFocusable=true;contentDescription=name;setOnClickListener{action()}}
   track(box)
-  box.addView(TextView(this).apply{text=symbol;textSize=33f;gravity=Gravity.CENTER;setTextColor(black)})
+  box.addView(TextView(this).apply{text=symbol;textSize=33f;gravity=Gravity.CENTER;setTextColor(accent)})
   box.addView(TextView(this).apply{text=name;textSize=17f;typeface=android.graphics.Typeface.DEFAULT_BOLD;gravity=Gravity.CENTER;setTextColor(black);setPadding(0,10.dp(),0,0)})
   return box
  }
@@ -177,21 +179,25 @@ open class MainActivity : ComponentActivity() {
     note("Large controls, spoken feedback and swipe navigation.")
    }
    "Home"->{
-    toolbar("Home");heading("How can AURA help?",true)
-    card("Awareness",if(sensorReady)"Sensor unit active. Distance alerts available." else "Phone mode. Approximate object categories only."){
-      showAlert()
-      button("Start object identification"){go("Explore");select(if(sensorReady)"USB" else "Camera")}
-    }
-    val menu=listOf(Triple("Explore","▣","Explore"),Triple("Navigate","⌖","Navigate"),Triple("Transport","▤","Transport"),Triple("Emergency","⚠","Emergency"))
+    val header=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+    root.addView(header)
+    val brand=TextView(this).apply{text="AURA NAV";textSize=17f;typeface=android.graphics.Typeface.DEFAULT_BOLD;setTextColor(accent);letterSpacing=.03f}
+    header.addView(brand,LinearLayout.LayoutParams(0,60.dp(),1f).apply{gravity=Gravity.CENTER_VERTICAL})
+    val settings=TextView(this).apply{text="⚙";textSize=24f;gravity=Gravity.CENTER;setTextColor(mid);contentDescription="Settings";minHeight=56.dp();minWidth=56.dp();setOnClickListener{go("Settings")}}
+    track(settings);header.addView(settings)
+    note("Choose a function")
+    heading("Home",true)
+    val menu=listOf(Triple("Explore","◌","Explore"),Triple("Navigate","➤","Navigate"),Triple("Transport","▤","Transport"),Triple("Emergency","♧","Emergency"))
     for(r in 0..1){
       val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
-      root.addView(row,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=12.dp()})
+      root.addView(row,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=10.dp()})
       for(c in 0..1){
         val item=menu[r*2+c]
-        row.addView(tile(item.first,item.second){go(item.third)},LinearLayout.LayoutParams(0,134.dp(),1f).apply{marginStart=4.dp();marginEnd=4.dp()})
+        row.addView(tile(item.first,item.second){go(item.third)},LinearLayout.LayoutParams(0,148.dp(),1f).apply{marginStart=4.dp();marginEnd=4.dp()})
       }
     }
-    button("Ask AURA"){listen()}
+    if(sensorReady)note("Sensor unit connected • Distance assistance available")
+    button("♩  Speak to AURA"){listen()}
    }
    "Explore"->{
     toolbar("Explore")
@@ -246,7 +252,7 @@ open class MainActivity : ComponentActivity() {
     labels.forEach {page->
       val selected=tab==page
       val b=TextView(this).apply{
-        text=page;gravity=Gravity.CENTER;textSize=12f;setTextColor(Color.WHITE)
+        text=page;gravity=Gravity.CENTER;textSize=12f;setTextColor(if(selected)accent else mid)
         typeface=if(selected)android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
         minHeight=56.dp();minWidth=48.dp();contentDescription=page+" tab"
         setOnClickListener{go(page)}
@@ -260,7 +266,7 @@ open class MainActivity : ComponentActivity() {
   launch(i)
  }
  private fun label(s:String,size:Int):TextView=TextView(this).apply{text=s;textSize=size.toFloat();setTextColor(black);setPadding(8,12,8,12);root.addView(this)}
- private fun button(s:String,action:()->Unit){root.addView(Button(this).apply{text=s;textSize=18f;isAllCaps=false;minHeight=64.dp();setTextColor(Color.WHITE);backgroundTintList=android.content.res.ColorStateList.valueOf(black);setOnClickListener{action()};contentDescription=s;minWidth=48.dp();track(this)},LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=8.dp()})}
+ private fun button(s:String,action:()->Unit){root.addView(Button(this).apply{text=s;textSize=18f;isAllCaps=false;minHeight=64.dp();setTextColor(darkText);backgroundTintList=android.content.res.ColorStateList.valueOf(accent);setOnClickListener{action()};contentDescription=s;minWidth=48.dp();track(this)},LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=8.dp()})}
  private fun Int.dp()=(this*resources.displayMetrics.density).toInt()
  private fun say(s:String,force:Boolean=false){val now=SystemClock.elapsedRealtime();if(ready && (force || (s!=lastMessage && now-lastSpoken>2200))){tts?.speak(s,TextToSpeech.QUEUE_FLUSH,null,"aura");lastMessage=s;lastSpoken=now}}
  private fun report(s:String){lastStatus=s;if(::status.isInitialized && (tab=="Explore"||tab=="Home"))status.text=s;say(s)}
