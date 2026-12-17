@@ -7,6 +7,9 @@ import android.content.*
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Matrix
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
@@ -51,6 +54,9 @@ open class MainActivity : ComponentActivity() {
  private var sensorReady=false
  private var lastScan=0L
  private var lastIdentify="Object identification not started."
+ @Volatile private var readCaptureRequested=false
+ private var lastReadText=""
+ private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
  private val actions=mutableListOf<View>()
  private var selectedAction=0
  private var lastSpoken=0L
@@ -73,7 +79,7 @@ open class MainActivity : ComponentActivity() {
    ObjectDetector.createFromOptions(this,opts).also{detector=it}
   }catch(e:Exception){modelLoadFailed=true;runOnUiThread{report("Object recognition model unavailable.")};null}
  }
- private val cameraPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()){ if(it && foreground && (mode=="Camera" || mode=="USB")) startCamera() else report("Camera unavailable") }
+ private val cameraPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()){ if(it && foreground && (mode=="Camera" || mode=="USB" || mode=="Text")) startCamera() else report("Camera unavailable") }
  private val speech=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){ result -> result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { command(it) } }
  private val receiver=object:BroadcastReceiver(){ override fun onReceive(c:Context,i:Intent){ if(i.action==usbAction && i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED,false) && foreground) connectUsb() else if(i.action==UsbManager.ACTION_USB_DEVICE_DETACHED){ closeUsb(); mode="Camera";report("Sensor unit disconnected. Phone-only object identification active.");if(tab=="Home"||tab=="Explore")render() } } }
  private val watchdog=object:Runnable{override fun run(){
@@ -201,20 +207,43 @@ open class MainActivity : ComponentActivity() {
    }
    "Explore"->{
     toolbar("Explore")
-    heading("What's around me?",true)
-    val viewBox=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;background=gradient(Color.rgb(64,64,64));setPadding(8.dp(),8.dp(),8.dp(),8.dp())}
+    heading("Explore",true)
+    val modes=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+    root.addView(modes,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=12.dp()})
+    listOf("Identify Objects","Read Text").forEachIndexed { i, label ->
+      val selected=if(i==0)mode!="Text" else mode=="Text"
+      val modeButton=Button(this).apply{
+        text=label;isAllCaps=false;textSize=16f;minHeight=60.dp()
+        setTextColor(if(selected)darkText else black)
+        backgroundTintList=android.content.res.ColorStateList.valueOf(if(selected)accent else panel)
+        contentDescription=label+(if(selected)", selected" else "")
+        setOnClickListener{if(i==0){go("Explore");select("Camera")} else {go("Explore");select("Text")}}
+      }
+      track(modeButton)
+      modes.addView(modeButton,LinearLayout.LayoutParams(0,60.dp(),1f).apply{marginStart=4.dp();marginEnd=4.dp()})
+    }
+    val viewBox=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;background=gradient(panel);setPadding(8.dp(),8.dp(),8.dp(),8.dp())}
     root.addView(viewBox,LinearLayout.LayoutParams(-1,205.dp()).apply{bottomMargin=12.dp()})
     (preview.parent as? android.view.ViewGroup)?.removeView(preview)
     viewBox.addView(preview,LinearLayout.LayoutParams(-1,-1))
-    card("Spoken object cues",if(sensorReady)"Sensor unit connected. Measured sectors reported separately." else "Phone camera can estimate broad categories and position; no distance estimates."){
-     showAlert()
-     button(if(mode=="Idle")"Start camera" else "Pause identification"){if(mode=="Idle")select("Camera") else select("Idle")}
-     button("Repeat last cue"){say(lastStatus,true)}
-    }
-    if(sensorReady){
-      card("External sensor","Extra controls appear automatically with live readings."){
-        button("Sensor readings"){select("USB")}
-        button("Stop sensor mode"){select("Idle")}
+    if(mode=="Text"){
+      card("Read printed text","Point the camera at a sign, document or label."){
+        showAlert()
+        button("Read Aloud"){requestTextRead()}
+        if(lastReadText.isNotBlank())button("Repeat reading"){say(lastReadText,true)}
+        button("Stop camera"){select("Idle")}
+      }
+    } else {
+      card("Identify objects",if(sensorReady)"External sensor active. Distances are separate from camera identification." else "Approximate object labels and direction only."){
+        showAlert()
+        button(if(mode=="Idle")"Start camera" else "Pause identification"){if(mode=="Idle")select("Camera") else select("Idle")}
+        button("Repeat last cue"){say(lastStatus,true)}
+      }
+      if(sensorReady){
+        card("External sensor","Live readings enable additional sensor controls."){
+          button("Sensor readings"){select("USB")}
+          button("Stop sensor mode"){select("Idle")}
+        }
       }
     }
    }
@@ -272,20 +301,54 @@ open class MainActivity : ComponentActivity() {
  private fun report(s:String){lastStatus=s;if(::status.isInitialized && (tab=="Explore"||tab=="Home"))status.text=s;say(s)}
  private fun buzz(){val v=getSystemService(VIBRATOR_SERVICE) as Vibrator;v.vibrate(VibrationEffect.createOneShot(180,VibrationEffect.DEFAULT_AMPLITUDE))}
  private fun select(m:String){
+ if(m!="Text")readCaptureRequested=false
  if(m=="Idle"){stopSources();mode="Idle";report("Identification paused.");return}
  mode=if(m=="Hybrid")if(sensorReady)"USB" else "Camera" else m
  if(mode=="USB" && port==null)connectUsb()
- if(mode=="Camera"||mode=="USB"){
-  report(if(sensorReady)"Camera object categories with external sensor readings." else "Camera identifies approximate categories. No measured distance.")
+ if(mode=="Camera"||mode=="USB"||mode=="Text"){
+  report(if(mode=="Text")"Text reader ready. Press Read Aloud to scan." else if(sensorReady)"Camera object categories with external sensor readings." else "Camera identifies approximate categories. No measured distance.")
   if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)startCamera() else cameraPermission.launch(Manifest.permission.CAMERA)
  } else if(mode=="Simulation"){handler.post(simulation)}
 }
  private val simulation=object:Runnable{var step=0;override fun run(){if(mode!="Simulation"||!foreground)return;val readings=listOf("SIMULATION: object left, 1.2 metres","SIMULATION: object centre, 0.6 metres","SIMULATION: object right, 2 metres");report(readings[step++%readings.size]);buzz();handler.postDelayed(this,4000)}}
- private fun startCamera(){preview.visibility=View.VISIBLE;val f=ProcessCameraProvider.getInstance(this);f.addListener({if((mode!="Camera"&&mode!="USB")||!foreground)return@addListener;try{cameraProvider=f.get();val p=Preview.Builder().build();p.setSurfaceProvider(preview.surfaceProvider);val a=ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build();a.setAnalyzer(executor){frame->analyze(frame)};cameraProvider?.unbindAll();cameraProvider?.bindToLifecycle(this,CameraSelector.DEFAULT_BACK_CAMERA,p,a)}catch(e:Exception){report("Camera unavailable")}},ContextCompat.getMainExecutor(this))}
+ private fun startCamera(){preview.visibility=View.VISIBLE;val f=ProcessCameraProvider.getInstance(this);f.addListener({if((mode!="Camera"&&mode!="USB"&&mode!="Text")||!foreground)return@addListener;try{cameraProvider=f.get();val p=Preview.Builder().build();p.setSurfaceProvider(preview.surfaceProvider);val a=ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build();a.setAnalyzer(executor){frame->analyze(frame)};cameraProvider?.unbindAll();cameraProvider?.bindToLifecycle(this,CameraSelector.DEFAULT_BACK_CAMERA,p,a)}catch(e:Exception){report("Camera unavailable")}},ContextCompat.getMainExecutor(this))}
  @androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
 
 
+
+ private fun requestTextRead(){
+  if(mode!="Text"){select("Text")}
+  readCaptureRequested=true
+  report("Scanning text. Hold the camera steady.")
+ }
+ private fun scanText(frame:ImageProxy){
+  if(!readCaptureRequested){frame.close();return}
+  readCaptureRequested=false
+  val img=frame.image
+  if(img==null){frame.close();runOnUiThread{report("Camera frame unavailable. Try again.")};return}
+  try{
+   val input=InputImage.fromMediaImage(img,frame.imageInfo.rotationDegrees)
+   textRecognizer.process(input)
+    .addOnSuccessListener{result->
+      val found=result.text.trim()
+      runOnUiThread{
+        if(mode=="Text"&&foreground){
+          if(found.isBlank())report("No readable text found. Adjust the camera and try again.")
+          else{
+            lastReadText=found.take(1500)
+            report("Text captured.")
+            say(lastReadText,true)
+            if(tab=="Explore")render()
+          }
+        }
+      }
+    }
+    .addOnFailureListener{runOnUiThread{if(mode=="Text")report("Text recognition failed. Try again.")}}
+    .addOnCompleteListener{frame.close()}
+  }catch(e:Exception){frame.close();runOnUiThread{report("Unable to read text. Try again.")}}
+ }
  private fun analyze(frame:ImageProxy){
+  if(mode=="Text"){scanText(frame);return}
   try{
    if(!foreground || (mode!="Camera" && mode!="USB"))return
    val now=SystemClock.elapsedRealtime()
@@ -370,6 +433,6 @@ open class MainActivity : ComponentActivity() {
  override fun onKeyDown(keyCode:Int,event:KeyEvent):Boolean=super.onKeyDown(keyCode,event)
  override fun onStart(){super.onStart();foreground=true}
  override fun onStop(){foreground=false;stopSources();closeUsb();mode="Idle";lastStatus="Detection stopped while app is away";super.onStop()}
- override fun onDestroy(){handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);stopSources();closeUsb();detector?.close();executor.shutdown();tts?.shutdown();super.onDestroy()}
+ override fun onDestroy(){handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);stopSources();closeUsb();detector?.close();textRecognizer.close();executor.shutdown();tts?.shutdown();super.onDestroy()}
 }
 class HomeActivity:MainActivity()
