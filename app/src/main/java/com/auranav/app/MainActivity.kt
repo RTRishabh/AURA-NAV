@@ -6,6 +6,11 @@ import android.app.role.RoleManager
 import android.content.*
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Matrix
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
 import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.*
@@ -23,9 +28,6 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.objects.ObjectDetection
-import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import com.hoho.android.usbserial.driver.UsbSerialProber
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.util.SerialInputOutputManager
@@ -56,7 +58,21 @@ open class MainActivity : ComponentActivity() {
  private var buffer=""
  private var foreground=false
  private val usbAction="com.auranav.app.USB_PERMISSION"
- private val detector=ObjectDetection.getClient(ObjectDetectorOptions.Builder().setDetectorMode(ObjectDetectorOptions.STREAM_MODE).enableMultipleObjects().enableClassification().build())
+ private var detector:ObjectDetector?=null
+ private var modelLoadFailed=false
+ private fun getDetector():ObjectDetector?{
+  if(detector!=null)return detector
+  if(modelLoadFailed)return null
+  return try{
+   val opts=ObjectDetector.ObjectDetectorOptions.builder()
+    .setBaseOptions(BaseOptions.builder().setModelAssetPath("efficientdet_lite0.tflite").build())
+    .setRunningMode(RunningMode.IMAGE)
+    .setScoreThreshold(0.55f)
+    .setMaxResults(4)
+    .build()
+   ObjectDetector.createFromOptions(this,opts).also{detector=it}
+  }catch(e:Exception){modelLoadFailed=true;runOnUiThread{report("Object recognition model unavailable.")};null}
+ }
  private val cameraPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()){ if(it && foreground && (mode=="Camera" || mode=="USB")) startCamera() else report("Camera unavailable") }
  private val speech=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){ result -> result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { command(it) } }
  private val receiver=object:BroadcastReceiver(){ override fun onReceive(c:Context,i:Intent){ if(i.action==usbAction && i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED,false) && foreground) connectUsb() else if(i.action==UsbManager.ACTION_USB_DEVICE_DETACHED){ closeUsb(); mode="Camera";report("Sensor unit disconnected. Phone-only object identification active.");if(tab=="Home"||tab=="Explore")render() } } }
@@ -262,28 +278,39 @@ open class MainActivity : ComponentActivity() {
  private fun startCamera(){preview.visibility=View.VISIBLE;val f=ProcessCameraProvider.getInstance(this);f.addListener({if((mode!="Camera"&&mode!="USB")||!foreground)return@addListener;try{cameraProvider=f.get();val p=Preview.Builder().build();p.setSurfaceProvider(preview.surfaceProvider);val a=ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build();a.setAnalyzer(executor){frame->analyze(frame)};cameraProvider?.unbindAll();cameraProvider?.bindToLifecycle(this,CameraSelector.DEFAULT_BACK_CAMERA,p,a)}catch(e:Exception){report("Camera unavailable")}},ContextCompat.getMainExecutor(this))}
  @androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
 
- private fun analyze(frame:ImageProxy){
-  val img=frame.image
-  if(img==null){frame.close();return}
-  val rotation=frame.imageInfo.rotationDegrees
-  val width=if(rotation%180==0)frame.width else frame.height
-  detector.process(InputImage.fromMediaImage(img,rotation)).addOnSuccessListener{objects->
-   if((mode=="Camera"||mode=="USB")&&foreground && SystemClock.elapsedRealtime()-lastScan>2300){
-    lastScan=SystemClock.elapsedRealtime()
-    val obj=objects.maxByOrNull{it.boundingBox.width()*it.boundingBox.height()}
-    if(obj==null){report("No identifiable object in the camera view. Path is not verified.")}
-    else{
-     val x=obj.boundingBox.centerX().toFloat()/width.coerceAtLeast(1)
-     val dir=if(x<.33f)"left" else if(x>.66f)"right" else "ahead"
-     val likely=obj.labels.maxByOrNull{it.confidence}
-     val category=if(likely!=null && likely.confidence>=.65f && likely.text.isNotBlank())"Possible "+likely.text.lowercase(Locale.ROOT) else "Unidentified object"
-     lastIdentify="$category $dir."
-     report(lastIdentify)
-    }
-   }
-  }.addOnFailureListener{if(mode=="Camera"||mode=="USB")report("Camera identification unavailable.")}.addOnCompleteListener{frame.close()}
- }
 
+ private fun analyze(frame:ImageProxy){
+  try{
+   if(!foreground || (mode!="Camera" && mode!="USB"))return
+   val now=SystemClock.elapsedRealtime()
+   if(now-lastScan<1800)return
+   lastScan=now
+   val current=getDetector()?:return
+   val raw=frame.toBitmap()
+   val degrees=frame.imageInfo.rotationDegrees
+   val bitmap=if(degrees!=0){
+    val matrix=Matrix().apply{postRotate(degrees.toFloat())}
+    android.graphics.Bitmap.createBitmap(raw,0,0,raw.width,raw.height,matrix,true)
+   }else raw
+   val detections=current.detect(BitmapImageBuilder(bitmap).build()).detections()
+   val candidates=detections.mapNotNull{d->
+    val cat=d.categories().maxByOrNull{it.score()}?:return@mapNotNull null
+    if(cat.score()<0.55f)return@mapNotNull null
+    val box=d.boundingBox()
+    val x=box.centerX()/bitmap.width.coerceAtLeast(1).toFloat()
+    val dir=if(x<0.33f)"to your left" else if(x>0.67f)"to your right" else "ahead"
+    Triple(cat.categoryName(),dir,cat.score())
+   }
+   val message=if(candidates.isEmpty())
+     "No recognized object in view. This does not mean the path is clear."
+    else candidates.sortedByDescending{it.third}.take(2)
+      .joinToString(". "){ "Possible "+it.first+" "+it.second }+"."
+   lastIdentify=message
+   runOnUiThread{if(foreground && (mode=="Camera"||mode=="USB"))report(message)}
+  }catch(e:Exception){
+   runOnUiThread{if(foreground)report("Object recognition temporarily unavailable.")}
+  }finally{frame.close()}
+ }
  private fun connectUsb(){
   if(port!=null)return
   val manager=getSystemService(USB_SERVICE) as UsbManager
@@ -337,6 +364,6 @@ open class MainActivity : ComponentActivity() {
  override fun onKeyDown(keyCode:Int,event:KeyEvent):Boolean=super.onKeyDown(keyCode,event)
  override fun onStart(){super.onStart();foreground=true}
  override fun onStop(){foreground=false;stopSources();closeUsb();mode="Idle";lastStatus="Detection stopped while app is away";super.onStop()}
- override fun onDestroy(){handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);stopSources();closeUsb();detector.close();executor.shutdown();tts?.shutdown();super.onDestroy()}
+ override fun onDestroy(){handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);stopSources();closeUsb();detector?.close();executor.shutdown();tts?.shutdown();super.onDestroy()}
 }
 class HomeActivity:MainActivity()
