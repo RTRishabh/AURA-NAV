@@ -104,6 +104,16 @@ open class MainActivity : ComponentActivity() {
  private lateinit var scroller:ScrollView
  private var gestureX=0f
  private var gestureY=0f
+ private var gestureDownTime=0L
+ private var tapStreak=0
+ private var firstTapAt=0L
+ private var lastTapAt=0L
+ private var swipeOnly=false
+ private var lastSwipeDirection=""
+ private var lastSwipeAt=0L
+ private var gesturePending:Runnable?=null
+ private val deferredClickTasks=mutableListOf<Runnable>()
+ private var focusedView:View?=null
  private val pages=listOf("Home","Explore","Navigate","Transport","Emergency")
  private fun gradient(c:Int,r:Int=18):android.graphics.drawable.GradientDrawable=android.graphics.drawable.GradientDrawable().apply{setColor(c);cornerRadius=r.dp().toFloat()}
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState)
@@ -122,16 +132,148 @@ open class MainActivity : ComponentActivity() {
   ViewCompat.setOnApplyWindowInsetsListener(outer){v,i->val b=i.getInsets(WindowInsetsCompat.Type.systemBars());v.setPadding(b.left,b.top,b.right,b.bottom);i}
   preview=PreviewView(this).apply{visibility=View.GONE}
   tab=if(getPreferences(MODE_PRIVATE).getBoolean("onboarded",false))"Home" else "Welcome"
+  swipeOnly=getPreferences(MODE_PRIVATE).getBoolean("swipe_only",false)
   render();handler.post(watchdog)
  }
- override fun dispatchTouchEvent(ev:android.view.MotionEvent):Boolean{
+
+ private fun touchExploration()=(getSystemService(ACCESSIBILITY_SERVICE) as AccessibilityManager).isTouchExplorationEnabled
+ private fun speakSelection(v:View){
+  val label=v.contentDescription?.toString()?.removeSuffix(" tab")
+    ?: (v as? TextView)?.text?.toString()
+    ?: "Selected option"
+  say(label,true)
+ }
+ private fun announceTab(){
+  say(tab+" tab. "+if(swipeOnly)"Swipe navigation on." else "Touch navigation on.",true)
+  if(swipeOnly)focusFirstAction()
+ }
+ private fun focusFirstAction(){
+  if(actions.isEmpty())return
+  selectedAction=0;focusedView=actions[0]
+  focusedView?.isSelected=true
+  focusedView?.requestFocus()
+  focusedView?.let{ speakSelection(it) }
+ }
+ private fun selectByDirection(dir:String){
+  if(actions.isEmpty()){say("No selectable controls.",true);return}
+  val old=focusedView?.takeIf{actions.contains(it)}?:actions[0]
+  if(focusedView==null){focusedView=old;selectedAction=actions.indexOf(old);speakSelection(old);return}
+  val origin=IntArray(2);old.getLocationOnScreen(origin)
+  val ox=origin[0]+old.width/2f;val oy=origin[1]+old.height/2f
+  var best:View?=null;var bestCost=Float.MAX_VALUE
+  for(candidate in actions){
+   if(candidate===old || !candidate.isShown || candidate.width==0 || candidate.height==0)continue
+   val pos=IntArray(2);candidate.getLocationOnScreen(pos)
+   val dx=pos[0]+candidate.width/2f-ox
+   val dy=pos[1]+candidate.height/2f-oy
+   val primary=when(dir){"right"->dx;"left"->-dx;"down"->dy;else->-dy}
+   if(primary<=10f)continue
+   val cross=if(dir=="left"||dir=="right")kotlin.math.abs(dy) else kotlin.math.abs(dx)
+   val cost=primary+cross*2.25f
+   if(cost<bestCost){bestCost=cost;best=candidate}
+  }
+  if(best==null){say("No button "+dir+".",true);return}
+  old.isSelected=false
+  focusedView=best;selectedAction=actions.indexOf(best)
+  best.isSelected=true;best.requestFocus()
+  if(best.top<scroller.scrollY || best.bottom>scroller.scrollY+scroller.height){
+   scroller.smoothScrollTo(0,(best.top-36.dp()).coerceAtLeast(0))
+  }
+  speakSelection(best)
+ }
+ private fun moveTab(dir:String){
+  val i=pages.indexOf(tab)
+  if(i<0){go("Home");return}
+  val next=(i+if(dir=="right")1 else -1).coerceIn(0,pages.lastIndex)
+  if(next==i){say("Last available tab.",true);return}
+  go(pages[next])
+ }
+ private fun cancelGesturePending(){
+  gesturePending?.let{handler.removeCallbacks(it)}
+  gesturePending=null
+ }
+ private fun toggleSwipe(){
+  cancelGesturePending()
+  deferredClickTasks.forEach{handler.removeCallbacks(it)}
+  deferredClickTasks.clear()
+  tapStreak=0
+  swipeOnly=!swipeOnly
+  getPreferences(MODE_PRIVATE).edit().putBoolean("swipe_only",swipeOnly).apply()
+  if(swipeOnly){
+   say("Swipe-only mode on. Swipe in any direction to choose a button. Swipe twice left or right to change tabs. Swipe twice up to activate. Triple tap to return to touch.",true)
+   handler.postDelayed({if(swipeOnly)focusFirstAction()},2500)
+  }else{
+   focusedView?.isSelected=false
+   focusedView=null
+   say("Touch mode on. Buttons respond to taps.",true)
+  }
+ }
+ private fun scheduleButtonAction(action:()->Unit){
+  if(swipeOnly && !touchExploration())return
+  if(touchExploration()){action();return}
+  val task=object:Runnable{
+   override fun run(){deferredClickTasks.remove(this);if(!swipeOnly)action()}
+  }
+  deferredClickTasks.add(task);handler.postDelayed(task,800)
+ }
+ private fun gestureAction(dir:String){
+  val now=SystemClock.elapsedRealtime()
+  if(lastSwipeDirection==dir && now-lastSwipeAt<=620L){
+   cancelGesturePending();lastSwipeDirection="";lastSwipeAt=0L
+   when(dir){
+    "left","right"->moveTab(dir)
+    "up"->{
+      val target=focusedView
+      if(target==null)focusFirstAction() else{say("Activating "+(target.contentDescription?.toString()?:"selected button"),true);target.performClick()}
+    }
+    "down"->say(lastStatus,true)
+   }
+  }else{
+   cancelGesturePending()
+   lastSwipeDirection=dir;lastSwipeAt=now
+   val pending=Runnable{
+    if(lastSwipeDirection==dir){
+     lastSwipeDirection="";lastSwipeAt=0L
+     selectByDirection(dir)
+    }
+   }
+   gesturePending=pending;handler.postDelayed(pending,640L)
+  }
+ }
+ override fun dispatchTouchEvent(ev:MotionEvent):Boolean{
+  if(touchExploration())return super.dispatchTouchEvent(ev)
   when(ev.actionMasked){
-   android.view.MotionEvent.ACTION_DOWN->{gestureX=ev.x;gestureY=ev.y}
-   android.view.MotionEvent.ACTION_UP->{
+   MotionEvent.ACTION_DOWN->{
+    gestureX=ev.x;gestureY=ev.y;gestureDownTime=SystemClock.elapsedRealtime()
+    if(swipeOnly)return true
+   }
+   MotionEvent.ACTION_MOVE->{if(swipeOnly)return true}
+   MotionEvent.ACTION_CANCEL->{if(swipeOnly)return true}
+   MotionEvent.ACTION_UP->{
     val dx=ev.x-gestureX;val dy=ev.y-gestureY
-    if(!(getSystemService(ACCESSIBILITY_SERVICE) as AccessibilityManager).isTouchExplorationEnabled && kotlin.math.abs(dx)>85.dp() && kotlin.math.abs(dx)>kotlin.math.abs(dy)*1.6f){
-     val i=pages.indexOf(tab)
-     if(i>=0){val next=(i+if(dx<0)1 else -1).coerceIn(0,pages.lastIndex);if(next!=i){go(pages[next]);return true}}
+    val length=kotlin.math.max(kotlin.math.abs(dx),kotlin.math.abs(dy))
+    val duration=SystemClock.elapsedRealtime()-gestureDownTime
+    if(length<28.dp()&&duration<450){
+     val now=SystemClock.elapsedRealtime()
+     if(tapStreak==0 || now-lastTapAt>380 || now-firstTapAt>800){
+      tapStreak=1;firstTapAt=now
+     }else tapStreak++
+     lastTapAt=now
+     if(tapStreak==3){toggleSwipe();return true}
+     if(swipeOnly)return true
+    }else{
+     tapStreak=0
+     if(length>70.dp() && duration<950){
+      val dir=if(kotlin.math.abs(dx)>kotlin.math.abs(dy)*1.35f)
+         if(dx>0)"right" else "left"
+        else if(kotlin.math.abs(dy)>kotlin.math.abs(dx)*1.35f)
+         if(dy>0)"down" else "up" else ""
+      if(dir.isNotBlank()){
+       if(swipeOnly){gestureAction(dir);return true}
+       if(dir=="left"||dir=="right"){moveTab(dir);return true}
+      }
+     }
+     if(swipeOnly)return true
     }
    }
   }
@@ -153,24 +295,28 @@ open class MainActivity : ComponentActivity() {
   inside();root=old
  }
  private fun tile(name:String, symbol:String,action:()->Unit):LinearLayout{
-  val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(8.dp(),16.dp(),8.dp(),16.dp());background=gradient(panel,15);elevation=0f;isFocusable=true;contentDescription=name;setOnClickListener{action()}}
+  val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(8.dp(),16.dp(),8.dp(),16.dp());background=gradient(panel,15);elevation=0f;isFocusable=true;contentDescription=name;setOnClickListener{scheduleButtonAction(action)}}
   track(box)
   box.addView(TextView(this).apply{text=symbol;textSize=33f;gravity=Gravity.CENTER;setTextColor(accent)})
   box.addView(TextView(this).apply{text=name;textSize=17f;typeface=android.graphics.Typeface.DEFAULT_BOLD;gravity=Gravity.CENTER;setTextColor(black);setPadding(0,10.dp(),0,0)})
   return box
  }
- private fun go(t:String){tab=t;render();scroller.scrollTo(0,0)}
+ private fun go(t:String){
+  cancelGesturePending();lastSwipeDirection="";focusedView=null
+  tab=t;render();scroller.scrollTo(0,0)
+  announceTab()
+ }
  private fun track(v:View){v.isFocusable=true;v.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_YES;actions.add(v)}
  private fun focusStep(step:Int){if(actions.isEmpty())return;selectedAction=(selectedAction+step+actions.size)%actions.size;val v=actions[selectedAction];v.requestFocus();v.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED);say(v.contentDescription?.toString() ?: (v as? TextView)?.text?.toString() ?: "Control",true)}
- private fun activateFocus(){actions.getOrNull(selectedAction)?.performClick()}
+ private fun activateFocus(){(focusedView?:actions.getOrNull(selectedAction))?.performClick()}
  private fun buttonEvent(id:String,event:String){if(event=="chord"){when(id){"A+B"->go("Explore");"B+C"->go("Navigate");"C+D"->go("Transport");"D+E"->go("Emergency");"A+E"->say(lastStatus,true)};return};if(event=="long"){when(id){"A","D"->go("Home");"B","E"->say(lastStatus,true);"C"->if(mode=="Idle")select("Camera") else select("Idle")};return};when(id){"A"->focusStep(-1);"B"->focusStep(1);"C"->activateFocus();"D"->go("Home");"E"->listen()}}
  private fun toolbar(section:String){
   val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
   root.addView(row)
-  val back=TextView(this).apply{text="‹";textSize=36f;setTextColor(black);gravity=Gravity.CENTER;contentDescription="Back to home";setPadding(8.dp(),0,18.dp(),0);setOnClickListener{go("Home")}}
+  val back=TextView(this).apply{text="‹";textSize=36f;setTextColor(black);gravity=Gravity.CENTER;contentDescription="Back to home";setPadding(8.dp(),0,18.dp(),0);setOnClickListener{scheduleButtonAction{go("Home")}}}
   row.addView(back)
   row.addView(TextView(this).apply{text=section;textSize=22f;typeface=android.graphics.Typeface.DEFAULT_BOLD;setTextColor(black)},LinearLayout.LayoutParams(0,-2,1f))
-  if(section=="Home"){row.addView(TextView(this).apply{text="⚙";textSize=26f;setTextColor(black);contentDescription="Settings";setPadding(14.dp(),4.dp(),8.dp(),4.dp());setOnClickListener{go("Settings")}})}
+  if(section=="Home"){row.addView(TextView(this).apply{text="⚙";textSize=26f;setTextColor(black);contentDescription="Settings";setPadding(14.dp(),4.dp(),8.dp(),4.dp());setOnClickListener{scheduleButtonAction{go("Settings")}}})}
  }
  private fun showAlert(){status=label(lastStatus,18).apply{setTextColor(black);accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE}}
 
@@ -217,7 +363,7 @@ open class MainActivity : ComponentActivity() {
         setTextColor(if(selected)darkText else black)
         backgroundTintList=android.content.res.ColorStateList.valueOf(if(selected)accent else panel)
         contentDescription=label+(if(selected)", selected" else "")
-        setOnClickListener{if(i==0){go("Explore");select("Camera")} else {go("Explore");select("Text")}}
+        setOnClickListener{scheduleButtonAction{if(i==0){go("Explore");select("Camera")} else {go("Explore");select("Text")}}}
       }
       track(modeButton)
       modes.addView(modeButton,LinearLayout.LayoutParams(0,60.dp(),1f).apply{marginStart=4.dp();marginEnd=4.dp()})
@@ -269,6 +415,8 @@ open class MainActivity : ComponentActivity() {
     button("Test voice feedback"){say("AURA voice feedback ready.",true)}
     button("Test vibration"){buzz()}
     note("Hardware: A previous, B next, C select, D home, E voice. Requires connected firmware.")
+    button(if(swipeOnly)"Turn off swipe-only mode" else "Turn on swipe-only mode"){toggleSwipe()}
+    note("Triple tap anywhere to switch modes. In swipe-only mode, single directional swipes select adjacent buttons. Double left or right swipes change tabs; double up activates; double down repeats the last message. TalkBack users should use Android accessibility gestures.")
     button("Back to home"){go("Home")}
    }
   }
@@ -284,7 +432,7 @@ open class MainActivity : ComponentActivity() {
         text=page;gravity=Gravity.CENTER;textSize=12f;setTextColor(if(selected)accent else mid)
         typeface=if(selected)android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
         minHeight=56.dp();minWidth=48.dp();contentDescription=page+" tab"
-        setOnClickListener{go(page)}
+        setOnClickListener{scheduleButtonAction{go(page)}}
       }
       track(b);nav.addView(b,LinearLayout.LayoutParams(0,56.dp(),1f))
     }
@@ -295,7 +443,7 @@ open class MainActivity : ComponentActivity() {
   launch(i)
  }
  private fun label(s:String,size:Int):TextView=TextView(this).apply{text=s;textSize=size.toFloat();setTextColor(black);setPadding(8,12,8,12);root.addView(this)}
- private fun button(s:String,action:()->Unit){root.addView(Button(this).apply{text=s;textSize=18f;isAllCaps=false;minHeight=64.dp();setTextColor(darkText);backgroundTintList=android.content.res.ColorStateList.valueOf(accent);setOnClickListener{action()};contentDescription=s;minWidth=48.dp();track(this)},LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=8.dp()})}
+ private fun button(s:String,action:()->Unit){root.addView(Button(this).apply{text=s;textSize=18f;isAllCaps=false;minHeight=64.dp();setTextColor(darkText);backgroundTintList=android.content.res.ColorStateList.valueOf(accent);setOnClickListener{scheduleButtonAction(action)};contentDescription=s;minWidth=48.dp();track(this)},LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=8.dp()})}
  private fun Int.dp()=(this*resources.displayMetrics.density).toInt()
  private fun say(s:String,force:Boolean=false){val now=SystemClock.elapsedRealtime();if(ready && (force || (s!=lastMessage && now-lastSpoken>2200))){tts?.speak(s,TextToSpeech.QUEUE_FLUSH,null,"aura");lastMessage=s;lastSpoken=now}}
  private fun report(s:String){lastStatus=s;if(::status.isInitialized && (tab=="Explore"||tab=="Home"))status.text=s;say(s)}
@@ -433,6 +581,6 @@ open class MainActivity : ComponentActivity() {
  override fun onKeyDown(keyCode:Int,event:KeyEvent):Boolean=super.onKeyDown(keyCode,event)
  override fun onStart(){super.onStart();foreground=true}
  override fun onStop(){foreground=false;stopSources();closeUsb();mode="Idle";lastStatus="Detection stopped while app is away";super.onStop()}
- override fun onDestroy(){handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);stopSources();closeUsb();detector?.close();textRecognizer.close();executor.shutdown();tts?.shutdown();super.onDestroy()}
+ override fun onDestroy(){cancelGesturePending();deferredClickTasks.forEach{handler.removeCallbacks(it)};handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);stopSources();closeUsb();detector?.close();textRecognizer.close();executor.shutdown();tts?.shutdown();super.onDestroy()}
 }
 class HomeActivity:MainActivity()
