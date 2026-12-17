@@ -109,6 +109,7 @@ open class MainActivity : ComponentActivity() {
  private var firstTapAt=0L
  private var lastTapAt=0L
  private var swipeOnly=false
+ private var gestureActivating=false
  private var lastSwipeDirection=""
  private var lastSwipeAt=0L
  private var gesturePending:Runnable?=null
@@ -209,7 +210,8 @@ open class MainActivity : ComponentActivity() {
   }
  }
  private fun scheduleButtonAction(action:()->Unit){
-  if(swipeOnly && !touchExploration())return
+  if(swipeOnly && !touchExploration() && !gestureActivating)return
+  if(gestureActivating){action();return}
   if(touchExploration()){action();return}
   val task=object:Runnable{
    override fun run(){deferredClickTasks.remove(this);if(!swipeOnly)action()}
@@ -224,7 +226,10 @@ open class MainActivity : ComponentActivity() {
     "left","right"->moveTab(dir)
     "up"->{
       val target=focusedView
-      if(target==null)focusFirstAction() else{say("Activating "+(target.contentDescription?.toString()?:"selected button"),true);target.performClick()}
+      if(target==null)focusFirstAction() else{
+        gestureActivating=true
+        try{target.performClick()}finally{gestureActivating=false}
+      }
     }
     "down"->say(lastStatus,true)
    }
