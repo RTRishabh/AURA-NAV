@@ -201,10 +201,12 @@ open class MainActivity : ComponentActivity() {
   deferredClickTasks.forEach{handler.removeCallbacks(it)}
   deferredClickTasks.clear()
   tapStreak=0
+  firstTapAt=0L
+  lastTapAt=0L
   swipeOnly=!swipeOnly
   getPreferences(MODE_PRIVATE).edit().putBoolean("swipe_only",swipeOnly).apply()
   if(swipeOnly){
-   say("Swipe-only mode on. Swipe in any direction to choose a button. Swipe twice left or right to change tabs. Double tap to activate the selected button. Triple tap to return to touch.",true)
+   say("Swipe-only mode on. Swipe in any direction to choose a button. Swipe twice left or right to change tabs. Double tap to activate the selected button. Tap five times to return to touch.",true)
    handler.postDelayed({if(swipeOnly)focusFirstAction()},2500)
   }else{
    focusedView?.isSelected=false
@@ -263,20 +265,36 @@ open class MainActivity : ComponentActivity() {
     val duration=SystemClock.elapsedRealtime()-gestureDownTime
     if(length<28.dp()&&duration<450){
      val now=SystemClock.elapsedRealtime()
-     if(tapStreak==0 || now-lastTapAt>380 || now-firstTapAt>800){
+     // Mode-specific thresholds: three taps enter, five taps exit.
+     // Wait for a quiet period after the second tap, so a five-tap
+     // exit sequence cannot accidentally activate a focused control.
+     val gapLimit=if(swipeOnly)500L else 420L
+     val spanLimit=if(swipeOnly)2500L else 1200L
+     if(tapStreak==0 || now-lastTapAt>gapLimit || now-firstTapAt>spanLimit){
       tapStreak=1;firstTapAt=now
      }else tapStreak++
      lastTapAt=now
-     if(tapStreak==3){toggleSwipe();return true}
      if(swipeOnly){
+      if(tapStreak>=3){
+       doubleTapPending?.let{handler.removeCallbacks(it)}
+       doubleTapPending=null
+      }
+      if(tapStreak==5){toggleSwipe();return true}
       if(tapStreak==2){
        doubleTapPending?.let{handler.removeCallbacks(it)}
-       val task=Runnable{doubleTapPending=null;if(swipeOnly && tapStreak==2){tapStreak=0;activateSelectedByDoubleTap()}}
+       val task=Runnable{
+        doubleTapPending=null
+        if(swipeOnly && tapStreak==2){
+         tapStreak=0
+         activateSelectedByDoubleTap()
+        }
+       }
        doubleTapPending=task
-       handler.postDelayed(task,400L)
+       handler.postDelayed(task,560L)
       }
       return true
      }
+     if(tapStreak==3){toggleSwipe();return true}
     }else{
      tapStreak=0
      if(length>70.dp() && duration<950){
@@ -286,7 +304,8 @@ open class MainActivity : ComponentActivity() {
          if(dy>0)"down" else "up" else ""
       if(dir.isNotBlank()){
        if(swipeOnly){gestureAction(dir);return true}
-       if(dir=="left"||dir=="right"){moveTab(dir);return true}
+       // In touch mode, scrolling and direct taps remain native.
+       // Tab changes are permitted only by TWO swipes in swipe-only mode.
       }
      }
      if(swipeOnly)return true
@@ -432,7 +451,7 @@ open class MainActivity : ComponentActivity() {
     button("Test vibration"){buzz()}
     note("Hardware: A previous, B next, C select, D home, E voice. Requires connected firmware.")
     button(if(swipeOnly)"Turn off swipe-only mode" else "Turn on swipe-only mode"){toggleSwipe()}
-    note("Triple tap anywhere to switch modes. In swipe-only mode, single directional swipes select adjacent buttons. Double left or right swipes change tabs; double up activates; double down repeats the last message. TalkBack users should use Android accessibility gestures.")
+    note("Triple tap to enter swipe-only mode; five taps to return to touch. In swipe mode, directional swipes select adjacent buttons; double left/right swipes change tabs; double tap activates the selected control; double down repeats the last message. TalkBack uses Android accessibility gestures.")
     button("Back to home"){go("Home")}
    }
   }
