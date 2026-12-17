@@ -113,6 +113,7 @@ open class MainActivity : ComponentActivity() {
  private var lastSwipeDirection=""
  private var lastSwipeAt=0L
  private var gesturePending:Runnable?=null
+ private var doubleTapPending:Runnable?=null
  private val deferredClickTasks=mutableListOf<Runnable>()
  private var focusedView:View?=null
  private val pages=listOf("Home","Explore","Navigate","Transport","Emergency")
@@ -195,13 +196,15 @@ open class MainActivity : ComponentActivity() {
  }
  private fun toggleSwipe(){
   cancelGesturePending()
+  doubleTapPending?.let{handler.removeCallbacks(it)}
+  doubleTapPending=null
   deferredClickTasks.forEach{handler.removeCallbacks(it)}
   deferredClickTasks.clear()
   tapStreak=0
   swipeOnly=!swipeOnly
   getPreferences(MODE_PRIVATE).edit().putBoolean("swipe_only",swipeOnly).apply()
   if(swipeOnly){
-   say("Swipe-only mode on. Swipe in any direction to choose a button. Swipe twice left or right to change tabs. Swipe twice up to activate. Triple tap to return to touch.",true)
+   say("Swipe-only mode on. Swipe in any direction to choose a button. Swipe twice left or right to change tabs. Double tap to activate the selected button. Triple tap to return to touch.",true)
    handler.postDelayed({if(swipeOnly)focusFirstAction()},2500)
   }else{
    focusedView?.isSelected=false
@@ -218,19 +221,19 @@ open class MainActivity : ComponentActivity() {
   }
   deferredClickTasks.add(task);handler.postDelayed(task,800)
  }
+ private fun activateSelectedByDoubleTap(){
+  val target=focusedView?.takeIf{actions.contains(it)}
+  if(target==null){focusFirstAction();return}
+  gestureActivating=true
+  try{target.performClick()}finally{gestureActivating=false}
+ }
  private fun gestureAction(dir:String){
   val now=SystemClock.elapsedRealtime()
   if(lastSwipeDirection==dir && now-lastSwipeAt<=620L){
    cancelGesturePending();lastSwipeDirection="";lastSwipeAt=0L
    when(dir){
     "left","right"->moveTab(dir)
-    "up"->{
-      val target=focusedView
-      if(target==null)focusFirstAction() else{
-        gestureActivating=true
-        try{target.performClick()}finally{gestureActivating=false}
-      }
-    }
+    "up"->say("Double tap to activate the selected button.",true)
     "down"->say(lastStatus,true)
    }
   }else{
@@ -265,7 +268,15 @@ open class MainActivity : ComponentActivity() {
      }else tapStreak++
      lastTapAt=now
      if(tapStreak==3){toggleSwipe();return true}
-     if(swipeOnly)return true
+     if(swipeOnly){
+      if(tapStreak==2){
+       doubleTapPending?.let{handler.removeCallbacks(it)}
+       val task=Runnable{doubleTapPending=null;if(swipeOnly && tapStreak==2){tapStreak=0;activateSelectedByDoubleTap()}}
+       doubleTapPending=task
+       handler.postDelayed(task,400L)
+      }
+      return true
+     }
     }else{
      tapStreak=0
      if(length>70.dp() && duration<950){
@@ -586,6 +597,6 @@ open class MainActivity : ComponentActivity() {
  override fun onKeyDown(keyCode:Int,event:KeyEvent):Boolean=super.onKeyDown(keyCode,event)
  override fun onStart(){super.onStart();foreground=true}
  override fun onStop(){foreground=false;stopSources();closeUsb();mode="Idle";lastStatus="Detection stopped while app is away";super.onStop()}
- override fun onDestroy(){cancelGesturePending();deferredClickTasks.forEach{handler.removeCallbacks(it)};handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);stopSources();closeUsb();detector?.close();textRecognizer.close();executor.shutdown();tts?.shutdown();super.onDestroy()}
+ override fun onDestroy(){doubleTapPending?.let{handler.removeCallbacks(it)};cancelGesturePending();deferredClickTasks.forEach{handler.removeCallbacks(it)};handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);stopSources();closeUsb();detector?.close();textRecognizer.close();executor.shutdown();tts?.shutdown();super.onDestroy()}
 }
 class HomeActivity:MainActivity()
