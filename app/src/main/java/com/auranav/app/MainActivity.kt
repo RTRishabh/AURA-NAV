@@ -14,6 +14,7 @@ import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.view.*
 import android.widget.*
+import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.*
@@ -45,16 +46,28 @@ open class MainActivity : ComponentActivity() {
  private var port:UsbSerialPort?=null
  private var io:SerialInputOutputManager?=null
  private var lastPacket=0L
+ private var sensorReady=false
+ private var lastScan=0L
+ private var lastIdentify="Object identification not started."
+ private val actions=mutableListOf<View>()
+ private var selectedAction=0
  private var lastSpoken=0L
  private var lastMessage=""
  private var buffer=""
  private var foreground=false
  private val usbAction="com.auranav.app.USB_PERMISSION"
- private val detector=ObjectDetection.getClient(ObjectDetectorOptions.Builder().setDetectorMode(ObjectDetectorOptions.STREAM_MODE).enableMultipleObjects().build())
- private val cameraPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()){ if(it && foreground && mode=="Camera") startCamera() else report("Camera unavailable") }
+ private val detector=ObjectDetection.getClient(ObjectDetectorOptions.Builder().setDetectorMode(ObjectDetectorOptions.STREAM_MODE).enableMultipleObjects().enableClassification().build())
+ private val cameraPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()){ if(it && foreground && (mode=="Camera" || mode=="USB")) startCamera() else report("Camera unavailable") }
  private val speech=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){ result -> result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { command(it) } }
- private val receiver=object:BroadcastReceiver(){ override fun onReceive(c:Context,i:Intent){ if(i.action==usbAction && i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED,false) && foreground && mode=="USB") connectUsb() else if(i.action==UsbManager.ACTION_USB_DEVICE_DETACHED && mode=="USB"){ closeUsb(); report("USB disconnected. Detection unavailable.") } } }
- private val watchdog=object:Runnable{override fun run(){if(foreground && mode=="USB" && port!=null && SystemClock.elapsedRealtime()-lastPacket>2500) report("Sensor data unavailable. Stop and check connection.");handler.postDelayed(this,1000)}}
+ private val receiver=object:BroadcastReceiver(){ override fun onReceive(c:Context,i:Intent){ if(i.action==usbAction && i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED,false) && foreground) connectUsb() else if(i.action==UsbManager.ACTION_USB_DEVICE_DETACHED){ closeUsb(); mode="Camera";report("Sensor unit disconnected. Phone-only object identification active.");if(tab=="Home"||tab=="Explore")render() } } }
+ private val watchdog=object:Runnable{override fun run(){
+ if(foreground){
+  val manager=getSystemService(USB_SERVICE) as UsbManager
+  if(port==null && UsbSerialProber.getDefaultProber().findAllDrivers(manager).isNotEmpty())connectUsb()
+  if(sensorReady && SystemClock.elapsedRealtime()-lastPacket>2500){sensorReady=false;report("Sensor readings stopped. Distance unavailable.");if(tab=="Home"||tab=="Explore")render()}
+ }
+ handler.postDelayed(this,1500)
+}}
 
 
  private var tab="Welcome"
@@ -62,7 +75,7 @@ open class MainActivity : ComponentActivity() {
  private val white=Color.rgb(248,248,248)
  private val panel=Color.rgb(235,235,235)
  private val black=Color.rgb(34,34,34)
- private val mid=Color.rgb(105,105,105)
+ private val mid=Color.rgb(78,78,78)
  private lateinit var nav:LinearLayout
  private lateinit var scroller:ScrollView
  private var gestureX=0f
@@ -92,7 +105,7 @@ open class MainActivity : ComponentActivity() {
    android.view.MotionEvent.ACTION_DOWN->{gestureX=ev.x;gestureY=ev.y}
    android.view.MotionEvent.ACTION_UP->{
     val dx=ev.x-gestureX;val dy=ev.y-gestureY
-    if(kotlin.math.abs(dx)>85.dp() && kotlin.math.abs(dx)>kotlin.math.abs(dy)*1.6f){
+    if(!(getSystemService(ACCESSIBILITY_SERVICE) as AccessibilityManager).isTouchExplorationEnabled && kotlin.math.abs(dx)>85.dp() && kotlin.math.abs(dx)>kotlin.math.abs(dy)*1.6f){
      val i=pages.indexOf(tab)
      if(i>=0){val next=(i+if(dx<0)1 else -1).coerceIn(0,pages.lastIndex);if(next!=i){go(pages[next]);return true}}
     }
@@ -117,11 +130,16 @@ open class MainActivity : ComponentActivity() {
  }
  private fun tile(name:String, symbol:String,action:()->Unit):LinearLayout{
   val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(8.dp(),16.dp(),8.dp(),16.dp());background=gradient(Color.WHITE,15);elevation=2.dp().toFloat();isFocusable=true;contentDescription=name;setOnClickListener{action()}}
+  track(box)
   box.addView(TextView(this).apply{text=symbol;textSize=33f;gravity=Gravity.CENTER;setTextColor(black)})
   box.addView(TextView(this).apply{text=name;textSize=17f;typeface=android.graphics.Typeface.DEFAULT_BOLD;gravity=Gravity.CENTER;setTextColor(black);setPadding(0,10.dp(),0,0)})
   return box
  }
  private fun go(t:String){tab=t;render();scroller.scrollTo(0,0)}
+ private fun track(v:View){v.isFocusable=true;v.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_YES;actions.add(v)}
+ private fun focusStep(step:Int){if(actions.isEmpty())return;selectedAction=(selectedAction+step+actions.size)%actions.size;val v=actions[selectedAction];v.requestFocus();v.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED);say(v.contentDescription?.toString() ?: (v as? TextView)?.text?.toString() ?: "Control",true)}
+ private fun activateFocus(){actions.getOrNull(selectedAction)?.performClick()}
+ private fun buttonEvent(id:String,event:String){if(event=="chord"){when(id){"A+B"->go("Explore");"B+C"->go("Navigate");"C+D"->go("Transport");"D+E"->go("Emergency");"A+E"->say(lastStatus,true)};return};if(event=="long"){when(id){"A","D"->go("Home");"B","E"->say(lastStatus,true);"C"->if(mode=="Idle")select("Camera") else select("Idle")};return};when(id){"A"->focusStep(-1);"B"->focusStep(1);"C"->activateFocus();"D"->go("Home");"E"->listen()}}
  private fun toolbar(section:String){
   val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
   root.addView(row)
@@ -131,127 +149,94 @@ open class MainActivity : ComponentActivity() {
   if(section=="Home"){row.addView(TextView(this).apply{text="⚙";textSize=26f;setTextColor(black);contentDescription="Settings";setPadding(14.dp(),4.dp(),8.dp(),4.dp());setOnClickListener{go("Settings")}})}
  }
  private fun showAlert(){status=label(lastStatus,18).apply{setTextColor(black);accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE}}
+
  private fun render(){
-  root.removeAllViews();nav.removeAllViews()
+  root.removeAllViews();nav.removeAllViews();actions.clear();selectedAction=0
   when(tab){
    "Welcome"->{
-    root.addView(android.view.View(this),LinearLayout.LayoutParams(1,80.dp()))
-    val logo=TextView(this).apply{text="AN";textSize=42f;gravity=Gravity.CENTER;typeface=android.graphics.Typeface.DEFAULT_BOLD;setTextColor(Color.WHITE);background=gradient(black,16)}
-    val l=LinearLayout.LayoutParams(100.dp(),100.dp()).apply{gravity=Gravity.CENTER_HORIZONTAL;bottomMargin=25.dp()}
-    root.addView(logo,l)
-    val name=TextView(this).apply{text="AURA NAV";textSize=34f;gravity=Gravity.CENTER;typeface=android.graphics.Typeface.DEFAULT_BOLD;setTextColor(black)}
-    root.addView(name)
-    val desc=TextView(this).apply{text="Assistive Navigation\nfor Everyday Mobility";textSize=18f;gravity=Gravity.CENTER;setTextColor(mid);setPadding(20.dp(),16.dp(),20.dp(),48.dp())}
-    root.addView(desc)
-    button("Get Started  →"){getPreferences(MODE_PRIVATE).edit().putBoolean("onboarded",true).apply();go("Home")}
-    note("◖))  Voice guided  •  Swipe to move between sections")
+    root.addView(View(this),LinearLayout.LayoutParams(1,85.dp()))
+    heading("AURA NAV",true)
+    note("Accessible navigation and environmental awareness")
+    button("Get started"){getPreferences(MODE_PRIVATE).edit().putBoolean("onboarded",true).apply();go("Home")}
+    note("Large controls, spoken feedback and swipe navigation.")
    }
    "Home"->{
-    toolbar("Home")
-    heading("AURA NAV",true)
-    note("Choose where you want to go.")
-    val grid=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
-    root.addView(grid)
-    val data=listOf(Triple("Explore","▣","Explore"),Triple("Navigate","⌖","Navigate"),Triple("Transport","▤","Transport"),Triple("Emergency","⚠","Emergency"))
-    for(i in 0..1){
-     val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
-     grid.addView(row,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=12.dp()})
-     for(j in 0..1){
-      val d=data[i*2+j]
-      row.addView(tile(d.first,d.second){go(d.third)},LinearLayout.LayoutParams(0,154.dp(),1f).apply{marginStart=5.dp();marginEnd=5.dp()})
-     }
+    toolbar("Home");heading("How can AURA help?",true)
+    card("Awareness",if(sensorReady)"Sensor unit active. Distance alerts available." else "Phone mode. Approximate object categories only."){
+      showAlert()
+      button("Start object identification"){go("Explore");select(if(sensorReady)"USB" else "Camera")}
     }
-    root.addView(android.view.View(this),LinearLayout.LayoutParams(1,16.dp()))
-    button("🎙  Ask AURA"){listen()}
-    note("Swipe left to Explore  →")
+    val menu=listOf(Triple("Explore","▣","Explore"),Triple("Navigate","⌖","Navigate"),Triple("Transport","▤","Transport"),Triple("Emergency","⚠","Emergency"))
+    for(r in 0..1){
+      val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+      root.addView(row,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=12.dp()})
+      for(c in 0..1){
+        val item=menu[r*2+c]
+        row.addView(tile(item.first,item.second){go(item.third)},LinearLayout.LayoutParams(0,134.dp(),1f).apply{marginStart=4.dp();marginEnd=4.dp()})
+      }
+    }
+    button("Ask AURA"){listen()}
    }
    "Explore"->{
     toolbar("Explore")
-    val frame=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(8.dp(),8.dp(),8.dp(),8.dp());background=gradient(Color.rgb(152,152,152),18)}
-    root.addView(frame,LinearLayout.LayoutParams(-1,285.dp()).apply{bottomMargin=12.dp()})
-    val corners=TextView(this).apply{text="⌜                                 ⌝";textSize=25f;setTextColor(Color.WHITE);gravity=Gravity.CENTER}
-    frame.addView(corners)
+    heading("What's around me?",true)
+    val viewBox=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;background=gradient(Color.rgb(64,64,64));setPadding(8.dp(),8.dp(),8.dp(),8.dp())}
+    root.addView(viewBox,LinearLayout.LayoutParams(-1,205.dp()).apply{bottomMargin=12.dp()})
     (preview.parent as? android.view.ViewGroup)?.removeView(preview)
-    frame.addView(preview,LinearLayout.LayoutParams(-1,0,1f))
-    val bottom=TextView(this).apply{text="⌞                                 ⌟";textSize=25f;setTextColor(Color.WHITE);gravity=Gravity.CENTER}
-    frame.addView(bottom)
-    card("Object awareness","Camera cues do not measure distance."){showAlert()}
-    val actions=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER}
-    root.addView(actions)
-    val options=listOf("▣ Camera","Ⅱ Pause","⌁ Sensor")
-    options.forEachIndexed{idx,s->
-     val b=Button(this).apply{text=s;textSize=14f;isAllCaps=false;setTextColor(Color.WHITE);backgroundTintList=android.content.res.ColorStateList.valueOf(black);setOnClickListener{when(idx){0->select("Camera");1->select("Idle");else->select("USB")}}}
-     actions.addView(b,LinearLayout.LayoutParams(0,58.dp(),1f).apply{marginStart=3.dp();marginEnd=3.dp()})
+    viewBox.addView(preview,LinearLayout.LayoutParams(-1,-1))
+    card("Spoken object cues",if(sensorReady)"Sensor unit connected. Measured sectors reported separately." else "Phone camera can estimate broad categories and position; no distance estimates."){
+     showAlert()
+     button(if(mode=="Idle")"Start camera" else "Pause identification"){if(mode=="Idle")select("Camera") else select("Idle")}
+     button("Repeat last cue"){say(lastStatus,true)}
     }
-    card("Additional modes"){
-     button("Automatic hybrid detection"){select("Hybrid")}
-     button("Simulation · fictional obstacle cues"){select("Simulation")}
+    if(sensorReady){
+      card("External sensor","Extra controls appear automatically with live readings."){
+        button("Sensor readings"){select("USB")}
+        button("Stop sensor mode"){select("Idle")}
+      }
     }
    }
    "Navigate"->{
-    toolbar("Navigate")
-    card {
-     button("⌖  Your location"){currentLocation()}
-     button("⚑  Enter destination"){destination()}
-    }
-    button("Start Navigation  ▶"){destination()}
-    card("Spoken direction · map app"){
-     showAlert()
-     note("Walking directions open in your installed mapping application.")
-    }
+    toolbar("Navigate");heading("Where to?",true)
+    button("Enter destination"){destination()}
+    button("My location in Maps"){currentLocation()}
+    note("Directions open in Maps. AURA does not independently verify the route.")
    }
    "Transport"->{
-    toolbar("Transport")
-    root.addView(android.view.View(this),LinearLayout.LayoutParams(1,12.dp()))
-    button("▤  Find a Bus"){destination(true)}
-    button("▣  Read Signage"){go("Explore");select("Camera");report("Camera object mode is not a validated text or bus-number reader.")}
-    button("⌁  Plan Route"){destination(true)}
-    card("Spoken transit support"){
-     showAlert()
-     note("Transit lookup opens Maps. Live bus arrivals and sign reading are not yet implemented.")
-    }
+    toolbar("Transport");heading("Travel assistance",true)
+    button("Find bus or train route"){destination(true)}
+    note("Sign and bus-number reading are not yet available. This prototype uses Maps for transit routes.")
    }
    "Emergency"->{
-    toolbar("Emergency")
-    val siren=TextView(this).apply{text="♟";textSize=82f;gravity=Gravity.CENTER;setTextColor(black);setPadding(0,24.dp(),0,24.dp());background=gradient(panel)}
-    root.addView(siren,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=16.dp()})
-    button("☎  Call for Help · 112"){launch(Intent(Intent.ACTION_DIAL,Uri.parse("tel:112")))}
-    button("⌖  Share Live Location"){shareLocation()}
-    button("♧  Emergency Contacts"){launch(Intent(Intent.ACTION_DIAL))}
-    note("Location sharing uses the most recent available position; it is not continuous live tracking.")
-    showAlert()
+    toolbar("Emergency");heading("Get help",true)
+    button("Call emergency services — 112"){launch(Intent(Intent.ACTION_DIAL,Uri.parse("tel:112")))}
+    button("Share recent location"){shareLocation()}
+    note("Location sharing is not continuous live tracking.")
    }
    else->{
-    toolbar("Settings")
-    heading("Accessibility settings")
-    card("Voice and vibration"){
-     button("Test spoken guidance"){say("AURA NAV voice assistance is ready.",true)}
-     button("Test vibration"){buzz()}
-     button("Voice command"){listen()}
-    }
-    card("Physical controls","Volume up repeats your last alert. Volume down starts speech recognition."){
-     button("Android settings"){launch(Intent(Settings.ACTION_SETTINGS))}
-     button("Configure home launcher"){homeRole()}
-    }
-    showAlert()
+    toolbar("Settings");heading("Accessibility")
+    button("Test voice feedback"){say("AURA voice feedback ready.",true)}
+    button("Test vibration"){buzz()}
+    note("Hardware: A previous, B next, C select, D home, E voice. Requires connected firmware.")
+    button("Back to home"){go("Home")}
    }
   }
-  if(tab!="Welcome" && tab!="Home" && tab!="Settings"){
-   root.addView(android.view.View(this),LinearLayout.LayoutParams(1,10.dp()))
-   button("🎙  Ask AURA"){listen()}
-   button("◖))  Repeat guidance"){say(lastStatus,true)}
+  if(tab!="Welcome" && tab!="Settings" && tab!="Home"){
+    button("Ask AURA"){listen()}
   }
-  if(tab!="Welcome"){note("Prototype only. Not a substitute for a cane, guide dog or mobility training.")}
+  if(tab!="Welcome")note("Experimental aid only. Not a replacement for a cane, guide dog or mobility training.")
   if(tab!="Welcome" && tab!="Settings"){
-   val labels=listOf("Home","Explore","Navigate","Transport","Emergency")
-   val marks=listOf("⌂","▣","⌖","▤","✚")
-   labels.forEachIndexed{i,page->
-    val selected=tab==page
-    val item=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;isFocusable=true;contentDescription=page;setPadding(0,6.dp(),0,6.dp());setOnClickListener{go(page)}}
-    item.addView(TextView(this).apply{text=marks[i];textSize=21f;gravity=Gravity.CENTER;setTextColor(if(selected)Color.WHITE else Color.LTGRAY)})
-    item.addView(TextView(this).apply{text=page;textSize=10f;gravity=Gravity.CENTER;setTextColor(if(selected)Color.WHITE else Color.LTGRAY)})
-    nav.addView(item,LinearLayout.LayoutParams(0,-2,1f))
-   }
+    val labels=listOf("Home","Explore","Navigate","Transport","Emergency")
+    labels.forEach {page->
+      val selected=tab==page
+      val b=TextView(this).apply{
+        text=page;gravity=Gravity.CENTER;textSize=12f;setTextColor(Color.WHITE)
+        typeface=if(selected)android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+        minHeight=56.dp();minWidth=48.dp();contentDescription=page+" tab"
+        setOnClickListener{go(page)}
+      }
+      track(b);nav.addView(b,LinearLayout.LayoutParams(0,56.dp(),1f))
+    }
   }
  }
  private fun currentLocation(){
@@ -259,21 +244,89 @@ open class MainActivity : ComponentActivity() {
   launch(i)
  }
  private fun label(s:String,size:Int):TextView=TextView(this).apply{text=s;textSize=size.toFloat();setTextColor(black);setPadding(8,12,8,12);root.addView(this)}
- private fun button(s:String,action:()->Unit){root.addView(Button(this).apply{text=s;textSize=18f;isAllCaps=false;minHeight=64.dp();setTextColor(Color.WHITE);backgroundTintList=android.content.res.ColorStateList.valueOf(black);setOnClickListener{action()}},LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=8.dp()})}
+ private fun button(s:String,action:()->Unit){root.addView(Button(this).apply{text=s;textSize=18f;isAllCaps=false;minHeight=64.dp();setTextColor(Color.WHITE);backgroundTintList=android.content.res.ColorStateList.valueOf(black);setOnClickListener{action()};contentDescription=s;minWidth=48.dp();track(this)},LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=8.dp()})}
  private fun Int.dp()=(this*resources.displayMetrics.density).toInt()
  private fun say(s:String,force:Boolean=false){val now=SystemClock.elapsedRealtime();if(ready && (force || (s!=lastMessage && now-lastSpoken>2200))){tts?.speak(s,TextToSpeech.QUEUE_FLUSH,null,"aura");lastMessage=s;lastSpoken=now}}
- private fun report(s:String){lastStatus=s;if(::status.isInitialized)status.text=s;say(s)}
+ private fun report(s:String){lastStatus=s;if(::status.isInitialized && (tab=="Explore"||tab=="Home"))status.text=s;say(s)}
  private fun buzz(){val v=getSystemService(VIBRATOR_SERVICE) as Vibrator;v.vibrate(VibrationEffect.createOneShot(180,VibrationEffect.DEFAULT_AMPLITUDE))}
- private fun select(m:String){stopSources();mode=m;when(m){"Hybrid"->{val usb=getSystemService(USB_SERVICE) as UsbManager;if(UsbSerialProber.getDefaultProber().findAllDrivers(usb).isNotEmpty()) select("USB") else select("Camera")};"Camera"->{report("Camera object cues only. Distance unknown.");if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)startCamera() else cameraPermission.launch(Manifest.permission.CAMERA)};"USB"->connectUsb();"Simulation"->{report("SIMULATION. Fictional data only.");handler.post(simulation)};else->report("Detection stopped")}}
+ private fun select(m:String){
+ if(m=="Idle"){stopSources();mode="Idle";report("Identification paused.");return}
+ mode=if(m=="Hybrid")if(sensorReady)"USB" else "Camera" else m
+ if(mode=="USB" && port==null)connectUsb()
+ if(mode=="Camera"||mode=="USB"){
+  report(if(sensorReady)"Camera object categories with external sensor readings." else "Camera identifies approximate categories. No measured distance.")
+  if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)startCamera() else cameraPermission.launch(Manifest.permission.CAMERA)
+ } else if(mode=="Simulation"){handler.post(simulation)}
+}
  private val simulation=object:Runnable{var step=0;override fun run(){if(mode!="Simulation"||!foreground)return;val readings=listOf("SIMULATION: object left, 1.2 metres","SIMULATION: object centre, 0.6 metres","SIMULATION: object right, 2 metres");report(readings[step++%readings.size]);buzz();handler.postDelayed(this,4000)}}
- private fun startCamera(){preview.visibility=View.VISIBLE;val f=ProcessCameraProvider.getInstance(this);f.addListener({if(mode!="Camera"||!foreground)return@addListener;try{cameraProvider=f.get();val p=Preview.Builder().build();p.setSurfaceProvider(preview.surfaceProvider);val a=ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build();a.setAnalyzer(executor){frame->analyze(frame)};cameraProvider?.unbindAll();cameraProvider?.bindToLifecycle(this,CameraSelector.DEFAULT_BACK_CAMERA,p,a)}catch(e:Exception){report("Camera unavailable")}},ContextCompat.getMainExecutor(this))}
+ private fun startCamera(){preview.visibility=View.VISIBLE;val f=ProcessCameraProvider.getInstance(this);f.addListener({if((mode!="Camera"&&mode!="USB")||!foreground)return@addListener;try{cameraProvider=f.get();val p=Preview.Builder().build();p.setSurfaceProvider(preview.surfaceProvider);val a=ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build();a.setAnalyzer(executor){frame->analyze(frame)};cameraProvider?.unbindAll();cameraProvider?.bindToLifecycle(this,CameraSelector.DEFAULT_BACK_CAMERA,p,a)}catch(e:Exception){report("Camera unavailable")}},ContextCompat.getMainExecutor(this))}
  @androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
- private fun analyze(frame:ImageProxy){val img=frame.image;if(img==null){frame.close();return};val rotation=frame.imageInfo.rotationDegrees;val width=if(rotation%180==0)frame.width else frame.height;detector.process(InputImage.fromMediaImage(img,rotation)).addOnSuccessListener{objects->if(mode=="Camera"&&foreground){val obj=objects.maxByOrNull{it.boundingBox.width()*it.boundingBox.height()};if(obj==null)report("Camera: no object reported. Path not verified.") else {val x=obj.boundingBox.centerX().toFloat()/width;val dir=if(x<0.33)"left" else if(x>0.66)"right" else "centre";report("Camera: object $dir. Distance unknown.")}}}.addOnFailureListener{if(mode=="Camera")report("Camera analysis unavailable")}.addOnCompleteListener{frame.close()}}
- private fun connectUsb(){val manager=getSystemService(USB_SERVICE) as UsbManager;val driver=UsbSerialProber.getDefaultProber().findAllDrivers(manager).firstOrNull();if(driver==null){report("No supported USB serial device. Choose camera or simulation.");return};if(!manager.hasPermission(driver.device)){manager.requestPermission(driver.device,PendingIntent.getBroadcast(this,0,Intent(usbAction).setPackage(packageName),PendingIntent.FLAG_IMMUTABLE));report("Waiting for USB permission");return};try{val connection=manager.openDevice(driver.device)?:error("No connection");port=driver.ports.first();port!!.open(connection);port!!.setParameters(115200,8,UsbSerialPort.STOPBITS_1,UsbSerialPort.PARITY_NONE);lastPacket=SystemClock.elapsedRealtime();io=SerialInputOutputManager(port!!,object:SerialInputOutputManager.Listener{override fun onNewData(data:ByteArray){handler.post{if(mode=="USB"&&foreground)consume(String(data,Charsets.UTF_8))}};override fun onRunError(e:Exception){handler.post{if(mode=="USB"){closeUsb();report("USB connection lost")}}}}).also{it.start()};report("USB connected. Waiting for sensor data.")}catch(e:Exception){closeUsb();report("USB connection failed")}}
- private fun consume(chunk:String){buffer+=chunk;if(buffer.length>8192){buffer="";return};while(buffer.contains('\n')){val line=buffer.substringBefore('\n');buffer=buffer.substringAfter('\n');try{val j=JSONObject(line);val values=listOf("left","center","right").map{j.getDouble(it)};if(values.any{!it.isFinite()||it<=0||it>4000})continue;lastPacket=SystemClock.elapsedRealtime();val min=values.minOrNull()!!;val dir=listOf("left","centre","right")[values.indexOf(min)];report("USB: nearest reported object $dir, ${String.format(Locale.US,"%.1f",min/1000)} metres");if(min<1000 && SystemClock.elapsedRealtime()-lastBuzz>1500){buzz();lastBuzz=SystemClock.elapsedRealtime()}}catch(_:Exception){}}}
+
+ private fun analyze(frame:ImageProxy){
+  val img=frame.image
+  if(img==null){frame.close();return}
+  val rotation=frame.imageInfo.rotationDegrees
+  val width=if(rotation%180==0)frame.width else frame.height
+  detector.process(InputImage.fromMediaImage(img,rotation)).addOnSuccessListener{objects->
+   if((mode=="Camera"||mode=="USB")&&foreground && SystemClock.elapsedRealtime()-lastScan>2300){
+    lastScan=SystemClock.elapsedRealtime()
+    val obj=objects.maxByOrNull{it.boundingBox.width()*it.boundingBox.height()}
+    if(obj==null){report("No identifiable object in the camera view. Path is not verified.")}
+    else{
+     val x=obj.boundingBox.centerX().toFloat()/width.coerceAtLeast(1)
+     val dir=if(x<.33f)"left" else if(x>.66f)"right" else "ahead"
+     val likely=obj.labels.maxByOrNull{it.confidence}
+     val category=if(likely!=null && likely.confidence>=.65f && likely.text.isNotBlank())"Possible "+likely.text.lowercase(Locale.ROOT) else "Unidentified object"
+     lastIdentify="$category $dir."
+     report(lastIdentify)
+    }
+   }
+  }.addOnFailureListener{if(mode=="Camera"||mode=="USB")report("Camera identification unavailable.")}.addOnCompleteListener{frame.close()}
+ }
+
+ private fun connectUsb(){
+  if(port!=null)return
+  val manager=getSystemService(USB_SERVICE) as UsbManager
+  val driver=UsbSerialProber.getDefaultProber().findAllDrivers(manager).firstOrNull()?:return
+  if(!manager.hasPermission(driver.device)){
+   manager.requestPermission(driver.device,PendingIntent.getBroadcast(this,0,Intent(usbAction).setPackage(packageName),PendingIntent.FLAG_IMMUTABLE))
+   return
+  }
+  try{
+   val connection=manager.openDevice(driver.device)?:return
+   port=driver.ports.first();port!!.open(connection)
+   port!!.setParameters(115200,8,UsbSerialPort.STOPBITS_1,UsbSerialPort.PARITY_NONE)
+   io=SerialInputOutputManager(port!!,object:SerialInputOutputManager.Listener{
+    override fun onNewData(data:ByteArray){handler.post{if(foreground)consume(String(data,Charsets.UTF_8))}}
+    override fun onRunError(e:Exception){handler.post{closeUsb();report("Sensor connection lost. Phone-only mode active.");if(tab=="Home"||tab=="Explore")render()}}
+   }).also{it.start()}
+  }catch(e:Exception){closeUsb()}
+ }
+ private fun consume(chunk:String){
+  buffer+=chunk
+  if(buffer.length>8192){buffer="";return}
+  while(buffer.contains('\n')){
+   val line=buffer.substringBefore('\n');buffer=buffer.substringAfter('\n')
+   try{
+    val j=JSONObject(line)
+    if(j.optString("type")=="button"){buttonEvent(j.optString("id"),j.optString("event"));continue}
+    if(!j.has("left")||!j.has("center")||!j.has("right"))continue
+    val values=listOf("left","center","right").map{j.getDouble(it)}
+    if(values.any{!it.isFinite()||it<=0||it>4000})continue
+    lastPacket=SystemClock.elapsedRealtime()
+    if(!sensorReady){sensorReady=true;report("External sensor connected. Measured distance available.");if(tab=="Home"||tab=="Explore")render()}
+    val min=values.minOrNull()!!
+    val dir=listOf("left","centre","right")[values.indexOf(min)]
+    if(mode=="USB"||mode=="Camera"){
+     if(min<1500)report("External sensor: obstacle $dir, "+String.format(Locale.US,"%.1f",min/1000)+" metres. Camera classification is separate.")
+    }
+    if(min<1000 && SystemClock.elapsedRealtime()-lastBuzz>1500){buzz();lastBuzz=SystemClock.elapsedRealtime()}
+   }catch(_:Exception){}
+  }
+ }
  private var lastBuzz=0L
- private fun closeUsb(){try{io?.stop();port?.close()}catch(_:Exception){};io=null;port=null;buffer=""}
- private fun stopSources(){handler.removeCallbacks(simulation);cameraProvider?.unbindAll();if(::preview.isInitialized)preview.visibility=View.GONE;closeUsb()}
+ private fun closeUsb(){try{io?.stop();port?.close()}catch(_:Exception){};io=null;port=null;sensorReady=false;buffer=""}
+ private fun stopSources(){handler.removeCallbacks(simulation);cameraProvider?.unbindAll();if(::preview.isInitialized)preview.visibility=View.GONE}
  private fun launch(i:Intent){try{startActivity(i)}catch(_:Exception){report("No compatible application installed")}}
  private fun listen(){try{speech.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_PROMPT,"Say camera, USB, simulation, stop, repeat, or navigate to a place"))}catch(_:Exception){report("Speech recognition unavailable")}}
  private fun command(s:String){val c=s.lowercase(Locale.ROOT);when{c.startsWith("navigate to ")->navigate(s.substring(12));c=="camera"->select("Camera");c=="usb"->select("USB");c=="simulation"->select("Simulation");c=="stop"->select("Idle");c=="repeat"->say(lastStatus,true);c=="hybrid"->select("Hybrid");else->report("Command not recognised")}}
@@ -281,9 +334,9 @@ open class MainActivity : ComponentActivity() {
  private fun navigate(s:String,transit:Boolean=false){if(s.isBlank())return;val url="https://www.google.com/maps/dir/?api=1&destination="+Uri.encode(s)+"&travelmode="+(if(transit)"transit" else "walking");launch(Intent(Intent.ACTION_VIEW,Uri.parse(url)))}
  private fun shareLocation(){if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION),5);report("Grant location permission, then try again");return};val lm=getSystemService(LOCATION_SERVICE) as android.location.LocationManager;val loc=try{lm.getProviders(true).mapNotNull{lm.getLastKnownLocation(it)}.maxByOrNull{it.elapsedRealtimeNanos}}catch(_:Exception){null};if(loc==null||SystemClock.elapsedRealtimeNanos()-loc.elapsedRealtimeNanos>120_000_000_000L){report("No recent location available. Open maps and try again.");return};launch(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,"My last known location: https://maps.google.com/?q=${loc.latitude},${loc.longitude}"),"Share location"))}
  private fun homeRole(){if(Build.VERSION.SDK_INT>=29){val r=getSystemService(RoleManager::class.java);if(r.isRoleAvailable(RoleManager.ROLE_HOME)&&!r.isRoleHeld(RoleManager.ROLE_HOME)){launch(r.createRequestRoleIntent(RoleManager.ROLE_HOME));return}};launch(Intent(Settings.ACTION_HOME_SETTINGS))}
- override fun onKeyDown(keyCode:Int,event:KeyEvent):Boolean{if(event.repeatCount==0){when(keyCode){KeyEvent.KEYCODE_VOLUME_UP->{say(status.text.toString(),true);return true};KeyEvent.KEYCODE_VOLUME_DOWN->{listen();return true}}};return super.onKeyDown(keyCode,event)}
+ override fun onKeyDown(keyCode:Int,event:KeyEvent):Boolean=super.onKeyDown(keyCode,event)
  override fun onStart(){super.onStart();foreground=true}
- override fun onStop(){foreground=false;stopSources();mode="Idle";lastStatus="Detection stopped while app is away";if(::status.isInitialized)status.text=lastStatus;super.onStop()}
- override fun onDestroy(){handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);stopSources();detector.close();executor.shutdown();tts?.shutdown();super.onDestroy()}
+ override fun onStop(){foreground=false;stopSources();closeUsb();mode="Idle";lastStatus="Detection stopped while app is away";super.onStop()}
+ override fun onDestroy(){handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);stopSources();closeUsb();detector.close();executor.shutdown();tts?.shutdown();super.onDestroy()}
 }
 class HomeActivity:MainActivity()
